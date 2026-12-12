@@ -24,7 +24,13 @@ def built(tmp_path_factory):
         "robot": "q1",
         "actuators": env.act_names,
         "q_nominal": env.q_nom.tolist(),
-        "env": {"control_dt": 0.02, "period": 0.4, "step_height": 0.02, "action_scale": 0.25},
+        "env": {
+            "control_dt": 0.02,
+            "period": 0.4,
+            "step_height": 0.02,
+            "action_scale": 0.25,
+            "observe_heading": env.cfg.observe_heading,
+        },
         "M": np.zeros((env.act_dim, env.obs_dim)).tolist(),
         "mu": np.zeros(env.obs_dim).tolist(),
         "sd": np.ones(env.obs_dim).tolist(),
@@ -38,7 +44,7 @@ def test_zero_policy_reproduces_the_trot(built):
     gait = TrotGait(legs_from_robot(robot), robot.poses["stand"], period=0.4, step_height=0.02)
     q = dict(robot.poses["stand"])
     for k in range(5):
-        tgt = ctrl(q, np.array([0, 0, -1.0]), np.zeros(3))
+        tgt = ctrl(q, np.array([0, 0, -1.0]), np.zeros(3), 0.0)
         ref = gait.joint_targets(k * 0.02, 0.15)
         for n in ref:
             lo, hi = robot.joint(n).lower, robot.joint(n).upper
@@ -86,12 +92,25 @@ def test_cli_refuses_real_hardware(built, tmp_path):
 def test_gate_rules():
     from rhw.runtime import gate
 
-    trot = {"completed": 10, "runs": 10, "vx_tracking_rmse": 0.07, "params_match": True}
-    good = {"completed": 10, "runs": 10, "vx_tracking_rmse": 0.02, "params_match": True}
+    trot = {
+        "completed": 10,
+        "runs": 10,
+        "vx_tracking_rmse": 0.07,
+        "lateral_drift_rms_m": 0.5,
+        "params_match": True,
+    }
+    good = {
+        "completed": 10,
+        "runs": 10,
+        "vx_tracking_rmse": 0.02,
+        "lateral_drift_rms_m": 0.2,
+        "params_match": True,
+    }
     assert gate(good, trot)["pass"]
     assert not gate({**good, "completed": 9}, trot)["pass"]
     assert not gate({**good, "vx_tracking_rmse": 0.08}, trot)["pass"]
     assert not gate({**good, "params_match": False}, trot)["pass"]
+    assert not gate({**good, "lateral_drift_rms_m": 0.6}, trot)["pass"]
 
 
 def test_committed_policy_runs_in_the_runtime(built):
@@ -105,3 +124,11 @@ def test_committed_policy_runs_in_the_runtime(built):
     out = rehearse_once(robot, build_dir, text, seed=3, command_vx=0.15, duration=3.0)
     assert out["stopped"] == "completed" and out["policy_params_match"]
     assert out["distance_x_m"] > 0.2
+
+
+def test_heading_policy_needs_the_imu_heading(built):
+    _, robot, text = built
+    ctrl = PolicyController(robot, text, 0.15)
+    assert ctrl.observe_heading
+    with pytest.raises(ValueError, match="heading"):
+        ctrl(dict(robot.poses["stand"]), np.array([0, 0, -1.0]), np.zeros(3))

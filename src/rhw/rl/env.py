@@ -30,7 +30,7 @@ from ..control.gait import TrotGait
 from ..control.leg3 import legs_from_robot
 from ..model import Robot
 from ..sysid import PRIOR_UNCERTAINTY
-from .obs import observation, quantize
+from .obs import HEADING_DRIFT_DEG_PER_MIN, observation, quantize, wrap
 
 
 @dataclass
@@ -73,6 +73,7 @@ class EnvConfig:
     period: float = 0.4
     step_height: float = 0.02
     randomize: bool = True
+    observe_heading: bool = True  # IMU relative yaw (drifting), lets the policy walk straight
     settle_s: float = 1.0  # hold the stand pose before the gait starts, as the runtime does after its ramp
     torque_limit: float | None = None  # fraction of stall torque; None = hardware.yaml safety.torque_limit
     max_goal_step: float | None = None  # rad per command, driver rate clamp; None = hardware.yaml
@@ -138,7 +139,7 @@ class LocomotionEnv:
             ms = robot.meta.get("hardware", {}).get("safety", {}).get("max_goal_step", np.inf)
         self.max_goal_step = float(ms)
         m.actuator_forcerange[:] *= self.torque_limit
-        self.obs_dim = 3 + 3 + 1 + 3 * m.nu + 2
+        self.obs_dim = 3 + 3 + 1 + 3 * m.nu + 2 + int(self.cfg.observe_heading)
         # lower bound for observation normalisation: signals that are ~constant under the baseline (e.g. the
         # last action, which is 0) must not be amplified into a feedback loop once the policy acts
         self.obs_sd_floor = np.full(self.obs_dim, 0.05)
@@ -165,6 +166,9 @@ class LocomotionEnv:
         self.substep = 0
         self.q_prev = None
         self.x0 = self.d.qpos[:2].copy()
+        self.yaw0 = self._yaw()
+        lo_d, hi_d = HEADING_DRIFT_DEG_PER_MIN if self.cfg.randomize else (0.0, 0.0)
+        self.heading_drift = np.radians(self.rng.uniform(lo_d, hi_d)) / 60.0  # rad/s
         return self._obs(), {"command_vx": self.cmd, "delay_s": self.delay_sub * self.m.opt.timestep}
 
     def step(self, action: np.ndarray):
@@ -250,8 +254,20 @@ class LocomotionEnv:
         q = quantize(d.qpos[self.act_qpos])
         dq = (q - self.q_prev) / self.cfg.control_dt if self.q_prev is not None else np.zeros_like(q)
         self.q_prev = q
+        heading = None
+        if self.cfg.observe_heading:
+            heading = wrap(self._yaw() - self.yaw0 + self.heading_drift * self.t)
         o = observation(
-            self._gravity_body(), gyro, self.cmd, q, dq, self.last_action, self.t, self.cfg.period, self.q_nom
+            self._gravity_body(),
+            gyro,
+            self.cmd,
+            q,
+            dq,
+            self.last_action,
+            self.t,
+            self.cfg.period,
+            self.q_nom,
+            heading,
         )
         if self.cfg.randomize and self.rand.obs_noise:
             o[:-2] += self.rng.normal(0, self.rand.obs_noise, o.size - 2)

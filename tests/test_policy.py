@@ -52,4 +52,4 @@ def test_ppo_smoke(tmp_path):
     )
     pol, hist = train(partial(make_env, "q1", None, tmp_path), cfg, log=lambda s: None)
     assert len(hist) == 2 and "validation" in hist[-1]
-    assert pol(np.zeros(45)).shape == (12,)
+    assert pol(np.zeros(46)).shape == (12,)  # 45 + heading

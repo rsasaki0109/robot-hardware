@@ -22,7 +22,7 @@ import numpy as np
 from .control.gait import TrotGait
 from .control.leg3 import legs_from_robot
 from .model import Robot
-from .rl.obs import observation
+from .rl.obs import observation, wrap
 from .rl.policy import LinearPolicy, load_policy, params_digest
 
 
@@ -45,15 +45,29 @@ class PolicyController:
         self.gait = TrotGait(
             legs_from_robot(robot), robot.poses["stand"], period=self.period, step_height=env["step_height"]
         )
+        self.observe_heading = bool(env.get("observe_heading", False))
+        self.heading0: float | None = None
         self.cmd = float(command_vx)
         self.t = 0.0
         self.last_action = np.zeros(len(self.names))
         self.q_prev: np.ndarray | None = None
 
-    def __call__(self, q: dict[str, float], gravity: np.ndarray, gyro: np.ndarray) -> dict[str, float]:
+    def __call__(
+        self, q: dict[str, float], gravity: np.ndarray, gyro: np.ndarray, heading: float | None = None
+    ) -> dict[str, float]:
+        """``heading``: IMU relative yaw (rad). The heading at the first call is the commanded heading."""
         qa = np.array([q[n] for n in self.names])
         dq = (qa - self.q_prev) / self.dt if self.q_prev is not None else np.zeros_like(qa)
-        obs = observation(gravity, gyro, self.cmd, qa, dq, self.last_action, self.t, self.period, self.q_nom)
+        err = None
+        if self.observe_heading:
+            if heading is None:
+                raise ValueError("this policy observes the heading: the IMU must provide it")
+            if self.heading0 is None:
+                self.heading0 = heading
+            err = wrap(heading - self.heading0)
+        obs = observation(
+            gravity, gyro, self.cmd, qa, dq, self.last_action, self.t, self.period, self.q_nom, err
+        )
         a = self.policy(obs)
         base = self.gait.joint_targets(self.t, self.cmd)
         target = np.clip(np.array([base[n] for n in self.names]) + self.scale * a, self.lo, self.hi)
@@ -110,7 +124,8 @@ def run(
                 res.stopped = f"tilt {tilt:.0f} deg > {max_tilt_deg:.0f}: torque disabled"
                 bus.set_torque(False)
                 break
-            sent = bus.write_positions(ctrl(q, g, w))
+            heading = imu.heading() if getattr(ctrl, "observe_heading", False) else None
+            sent = bus.write_positions(ctrl(q, g, w, heading))
             row = {"t": round(clock.now() - t1, 4), "tilt_deg": round(tilt, 2)}
             if ground_truth is not None:
                 row.update(dict(zip(("x", "y", "z"), np.round(ground_truth(), 4))))
@@ -228,7 +243,7 @@ def rehearse(
     if baseline:
         _, spec = load_policy(policy_json)
         n = len(spec["actuators"])
-        obs_dim = 7 + 3 * n + 2
+        obs_dim = 7 + 3 * n + 2 + int(spec["env"].get("observe_heading", False))
         zero = LinearPolicy.zeros(obs_dim, n).to_json(spec)
         b = [
             rehearse_once(robot, build_dir, zero, s, command_vx, duration, torque_limit, calibrate_on_jig)
@@ -241,11 +256,12 @@ def rehearse(
 
 def gate(policy: dict, trot: dict) -> dict:
     """A policy may go to hardware only if, on the emulated robots, it never does worse than the open-loop trot:
-    it completes every run the trot completes and tracks the commanded speed at least as well."""
+    it completes every run, tracks the commanded speed at least as well and drifts sideways no more."""
     checks = {
         "trained_on_current_design": policy["params_match"],
         "completes_all_runs": policy["completed"] == policy["runs"],
         "no_fewer_completions_than_trot": policy["completed"] >= trot["completed"],
         "tracks_speed_at_least_as_well": policy["vx_tracking_rmse"] <= trot["vx_tracking_rmse"],
+        "drifts_no_more_than_trot": policy["lateral_drift_rms_m"] <= trot["lateral_drift_rms_m"],
     }
     return {"pass": all(checks.values()), **checks}

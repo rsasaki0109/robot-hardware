@@ -17,6 +17,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
+from ..rl.obs import HEADING_DRIFT_DEG_PER_MIN, wrap
 from ..sysid import ServoParams, apply_params
 from . import feetech as ft
 
@@ -129,6 +130,8 @@ class EmulatedImu:
         self.plant, self.bid = plant, plant.m.body(body).id
         self.gyro_noise, self.gravity_noise = gyro_noise, gravity_noise
         self.rng = np.random.default_rng(seed + 7)
+        lo, hi = HEADING_DRIFT_DEG_PER_MIN
+        self.heading_drift = np.radians(self.rng.uniform(lo, hi)) / 60.0  # hidden, rad/s
 
     def read(self) -> tuple[np.ndarray, np.ndarray]:
         d = self.plant.d
@@ -136,6 +139,12 @@ class EmulatedImu:
         g = R.T @ np.array([0.0, 0.0, -1.0]) + self.rng.normal(0, self.gravity_noise, 3)
         w = d.qvel[3:6] + self.rng.normal(0, self.gyro_noise, 3)  # freejoint: body-frame rate
         return g / np.linalg.norm(g), w
+
+    def heading(self) -> float:
+        """Relative yaw as a 6-axis fusion (game rotation vector) reports it: arbitrary zero, slow drift."""
+        R = self.plant.d.xmat[self.bid].reshape(3, 3)
+        yaw = float(np.arctan2(R[1, 0], R[0, 0]))
+        return wrap(yaw + self.heading_drift * self.plant.time + self.rng.normal(0, 0.003))
 
     def base_position(self) -> np.ndarray:
         """Ground truth for reports only (a real robot does not have it)."""
