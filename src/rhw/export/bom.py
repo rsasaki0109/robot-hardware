@@ -13,8 +13,6 @@ PRINT_RATE_MM3_S = 8.0  # effective volumetric rate incl. travel; rough estimate
 
 
 def make_bom(res: BuildResult) -> dict:
-    cat = res.catalog
-    lines = []
     counts: Counter = Counter()
     for _, pp in res.purchased:
         counts[pp.item] += 1
@@ -22,6 +20,16 @@ def make_bom(res: BuildResult) -> dict:
         counts[item_id] += n
     for item_id, n in res.robot.extra_items.items():
         counts[item_id] += n
+    lines = _lines(res, counts, res.printed)
+    tooling = _lines(res, res.fixture_hardware, res.fixture_printed)
+    for ln in tooling:
+        ln["kind"] = "tool:" + ln["kind"]
+    return _finish(res, lines, tooling)
+
+
+def _lines(res: BuildResult, counts: Counter, printed_infos: list) -> list[dict]:
+    cat = res.catalog
+    lines = []
     for item_id, n in sorted(counts.items(), key=lambda kv: (cat[kv[0]].category, kv[0])):
         it = cat[item_id]
         lines.append(
@@ -42,7 +50,7 @@ def make_bom(res: BuildResult) -> dict:
             }
         )
     printed = defaultdict(lambda: {"qty": 0, "mass": 0.0, "vol": 0.0, "keys": set()})
-    for info in res.printed:
+    for info in printed_infos:
         g = printed[(info.name, info.material)]
         g["qty"] += 1
         g["mass"] = info.mass_kg  # per piece (variants are mirrors)
@@ -70,26 +78,53 @@ def make_bom(res: BuildResult) -> dict:
                 "notes": f"est. {g['vol'] * 1000 / PRINT_RATE_MM3_S / 3600:.1f} h/pc",
             }
         )
+    return lines
+
+
+def _summary(lines: list[dict]) -> tuple[float, float, float]:
+    total = sum(ln["total_usd"] for ln in lines)
+    hours = sum(ln["print_h"] * ln["qty"] for ln in lines if ln["kind"].endswith("printed"))
+    grams = sum(ln["unit_mass_g"] * ln["qty"] for ln in lines if ln["kind"].endswith("printed"))
+    return total, hours, grams
+
+
+def _finish(res: BuildResult, lines: list[dict], tooling: list[dict]) -> dict:
     by_cat: dict[str, float] = defaultdict(float)
     for ln in lines:
         by_cat[ln["category"]] += ln["total_usd"]
-    total = sum(by_cat.values())
-    print_hours = sum(ln["print_h"] * ln["qty"] for ln in lines if ln["kind"] == "printed")
-    filament_g = sum(ln["unit_mass_g"] * ln["qty"] for ln in lines if ln["kind"] == "printed")
+    total, print_hours, filament_g = _summary(lines)
+    t_usd, t_h, t_g = _summary(tooling)
     return {
         "robot": res.robot.name,
         "currency": "USD",
         "lines": lines,
+        "tooling": tooling,
         "summary": {
             "total_usd": round(total, 2),
             "by_category_usd": {k: round(v, 2) for k, v in sorted(by_cat.items(), key=lambda kv: -kv[1])},
             "filament_g": round(filament_g, 1),
             "print_hours_est": round(print_hours, 1),
             "total_mass_kg": round(res.total_mass, 4),
+            "tooling_usd": round(t_usd, 2),
+            "tooling_filament_g": round(t_g, 1),
+            "tooling_print_hours_est": round(t_h, 1),
             "disclaimer": "Prices are approximate snapshots (see price_as_of) and exclude shipping, tax, tools and "
             "failed prints. Catalog data is unverified unless marked.",
         },
     }
+
+
+def _table(lines: list[dict]) -> list[str]:
+    out = [
+        "| Kind | Item | Qty | Unit $ | Total $ | Unit g | Source | Verified |",
+        "|---|---|---:|---:|---:|---:|---|---|",
+    ]
+    for ln in lines:
+        out.append(
+            f"| {ln['kind']} | {ln['name']} | {ln['qty']} | {ln['unit_usd']:.2f} | {ln['total_usd']:.2f} | "
+            f"{ln['unit_mass_g']} | {ln['source']} | {'yes' if ln['verified'] else 'no'} |"
+        )
+    return out
 
 
 def bom_csv(bom: dict) -> str:
@@ -111,7 +146,7 @@ def bom_csv(bom: dict) -> str:
     ]
     w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore", lineterminator="\n")
     w.writeheader()
-    for ln in bom["lines"]:
+    for ln in bom["lines"] + bom.get("tooling", []):
         w.writerow(ln)
     return buf.getvalue()
 
@@ -130,14 +165,15 @@ def bom_markdown(bom: dict) -> str:
         "|---|---:|",
     ]
     out += [f"| {k} | {v:.2f} |" for k, v in s["by_category_usd"].items()]
-    out += [
-        "",
-        "| Kind | Item | Qty | Unit $ | Total $ | Unit g | Source | Verified |",
-        "|---|---|---:|---:|---:|---:|---|---|",
-    ]
-    for ln in bom["lines"]:
-        out.append(
-            f"| {ln['kind']} | {ln['name']} | {ln['qty']} | {ln['unit_usd']:.2f} | {ln['total_usd']:.2f} | "
-            f"{ln['unit_mass_g']} | {ln['source']} | {'yes' if ln['verified'] else 'no'} |"
-        )
+    out += ["", *_table(bom["lines"])]
+    if bom.get("tooling"):
+        out += [
+            "",
+            "## Tooling (not part of the robot, not in the total above)",
+            "",
+            f"≈ ${s['tooling_usd']:.0f} · filament {s['tooling_filament_g']:.0f} g · "
+            f"print ≈ {s['tooling_print_hours_est']:.0f} h",
+            "",
+            *_table(bom["tooling"]),
+        ]
     return "\n".join(out) + "\n"

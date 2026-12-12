@@ -45,6 +45,20 @@ async function loadGeometry(url) {
   return meshCache.get(url);
 }
 
+function makeMesh(geom, v) {
+  const mat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(v.rgba[0], v.rgba[1], v.rgba[2]),
+    roughness: v.kind === "purchased" ? 0.45 : 0.75, metalness: v.kind === "purchased" ? 0.2 : 0.0,
+    transparent: v.rgba[3] < 1, opacity: v.rgba[3],
+  });
+  const mesh = new THREE.Mesh(geom, mat);
+  mesh.position.fromArray(v.xyz);
+  mesh.quaternion.copy(quat(v.quat_wxyz));
+  mesh.userData.kind = v.kind;
+  mesh.userData.label = v.name;
+  return mesh;
+}
+
 async function buildRobot(base, data) {
   const linkGroups = {};
   for (const [name, link] of Object.entries(data.links)) {
@@ -52,18 +66,17 @@ async function buildRobot(base, data) {
     g.name = name;
     for (const v of link.visuals) {
       const geom = await loadGeometry(`${base}/${v.mesh}`);
-      const mat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(v.rgba[0], v.rgba[1], v.rgba[2]),
-        roughness: v.kind === "printed" ? 0.75 : 0.45, metalness: v.kind === "printed" ? 0.0 : 0.2,
-      });
-      const mesh = new THREE.Mesh(geom, mat);
-      mesh.position.fromArray(v.xyz);
-      mesh.quaternion.copy(quat(v.quat_wxyz));
-      mesh.userData.kind = v.kind;
-      mesh.userData.label = v.name;
-      g.add(mesh);
+      g.add(makeMesh(geom, v));
     }
     linkGroups[name] = g;
+  }
+  for (const fx of data.fixtures || []) {
+    for (const v of fx.visuals) {
+      const m = makeMesh(await loadGeometry(`${base}/${v.mesh}`), v);
+      m.userData.fixture = fx.name;
+      m.visible = false;
+      linkGroups[data.root].add(m);
+    }
   }
   joints = {};
   for (const j of data.joints) {
@@ -90,10 +103,11 @@ function setJoint(name, q) {
 function applyPose(data, poseName) {
   const pose = data.poses[poseName] || {};
   for (const name of Object.keys(joints)) setJoint(name, pose[name] ?? 0);
-  // drop the robot so the lowest point touches the grid
+  // drop the robot (and a shown fixture) so the lowest visible point touches the grid
   robotRoot.position.set(0, 0, 0);
   robotRoot.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(robotRoot);
+  const box = new THREE.Box3();
+  robotRoot.traverse((o) => { if (o.isMesh && (o.visible || !o.userData.fixture)) box.expandByObject(o); });
   robotRoot.position.z = -box.min.z;
 }
 
@@ -153,8 +167,20 @@ async function loadRobot(name) {
   applyPose(data, data.poses.stand ? "stand" : Object.keys(data.poses)[0]);
   for (const id of ["show-purchased", "show-printed"]) {
     $(id).onchange = () => robotRoot.traverse((o) => {
-      if (o.isMesh) o.visible = (o.userData.kind === "printed" ? $("show-printed") : $("show-purchased")).checked;
+      if (o.isMesh && o.userData.kind !== "fixture")
+        o.visible = (o.userData.kind === "printed" ? $("show-printed") : $("show-purchased")).checked;
     });
+  }
+  const fxs = data.fixtures || [];
+  $("fixture-row").style.display = fxs.length ? "" : "none";
+  if (fxs.length) {
+    $("fixture-label").textContent = fxs[0].title;
+    $("show-fixture").checked = false;
+    $("show-fixture").onchange = () => {
+      const on = $("show-fixture").checked;
+      robotRoot.traverse((o) => { if (o.isMesh && o.userData.fixture === fxs[0].name) o.visible = on; });
+      applyPose(data, on ? fxs[0].pose : (data.poses.stand ? "stand" : Object.keys(data.poses)[0]));
+    };
   }
   document.body.dataset.loaded = name;
 }

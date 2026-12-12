@@ -14,7 +14,7 @@ import trimesh
 from .build import BuildResult
 from .cadlib import place
 from .geometry import Pose
-from .model import forward_kinematics
+from .model import Fixture, Robot, forward_kinematics, site_positions
 
 
 @dataclass
@@ -36,7 +36,7 @@ def check_printability(res: BuildResult) -> list[CheckResult]:
     bed = sorted(p.get("bed", [220, 220, 220]))
     out = []
     seen = set()
-    for info in res.printed:
+    for info in res.printed + res.fixture_printed:
         if info.geometry_key in seen:
             continue
         seen.add(info.geometry_key)
@@ -446,6 +446,127 @@ def check_hold(hold: dict, max_err: float = 0.05) -> list[CheckResult]:
             limit=max_err,
         )
     ]
+
+
+# ----------------------------------------------------------------------------------- fixtures
+TICKS_PER_RAD = 4096 / (2 * np.pi)
+
+
+def fixture_angle_errors(robot: Robot, fx: Fixture, eps: float = 1e-6) -> dict:
+    """Conservative worst-case joint-angle error of a fixture that holds sites to a tolerance.
+
+    Linearises the located site positions s(q) around the fixture pose (numeric Jacobian J), then bounds
+    |dq| <= |pinv(J)| @ delta, where delta per site axis = locator tol + base translation tol + base yaw tol
+    times the lever arm. Joints whose column is not determined (rank deficit) are reported as unconstrained.
+    """
+    q0 = dict(robot.poses[fx.pose])
+    by_child = {j.child: j for j in robot.joints}
+    names: list[str] = []
+    for loc in fx.locators:
+        chain, ln = [], loc.link
+        while ln in by_child:
+            chain.append(by_child[ln].name)
+            ln = by_child[ln].parent
+        names += [n for n in reversed(chain) if n not in names]
+    keys = [f"{loc.link}/{loc.site}" for loc in fx.locators]
+
+    def f(q):
+        sp = site_positions(robot, q)
+        return np.concatenate([sp[k] for k in keys])
+
+    p0 = f(q0)
+    J = np.zeros((len(p0), len(names)))
+    for i, n in enumerate(names):
+        qa, qb = dict(q0), dict(q0)
+        qa[n] = q0.get(n, 0.0) + eps
+        qb[n] = q0.get(n, 0.0) - eps
+        J[:, i] = (f(qa) - f(qb)) / (2 * eps)
+    delta = []
+    for k, loc in enumerate(fx.locators):
+        px, py = p0[3 * k], p0[3 * k + 1]
+        t, b, yaw = max(loc.tol_mm, 0.0) * 1e-3, max(fx.base_tol_mm, 0.0) * 1e-3, abs(fx.base_yaw_tol)
+        delta += [t + b + yaw * abs(py), t + b + yaw * abs(px), t]
+    sv = np.linalg.svd(J, compute_uv=False)
+    rank = int(np.sum(sv > 1e-6 * max(sv.max(), 1e-12)))
+    err = np.abs(np.linalg.pinv(J)) @ np.array(delta)
+    unconstrained = []
+    if rank < len(names):
+        # columns not in the row space of J cannot be recovered from the located sites
+        _, _, vt = np.linalg.svd(J)
+        null = vt[rank:]
+        unconstrained = [n for i, n in enumerate(names) if np.abs(null[:, i]).max() > 1e-6]
+    return {
+        "joints": {n: float(e) for n, e in zip(names, err)},
+        "unconstrained": unconstrained,
+        "cond": float(sv.max() / max(sv.min(), 1e-12)),
+    }
+
+
+def check_fixtures(res: BuildResult, min_volume_mm3: float = 1.0) -> list[CheckResult]:
+    """Fixture rules: (1) holds the robot without interference, (2) the robot can be lowered into it
+    (no interference along +z), (3) the worst-case joint-angle error it allows is within its requirement."""
+    robot = res.robot
+    if not robot.fixtures:
+        return []
+    out = []
+    link_shapes = _link_shapes(res)
+    for fx in robot.fixtures:
+        jig = [(pp.name, place(res.fixture_shapes[pp.geometry_key], pose)) for pp, pose in fx.parts]
+        q = robot.poses[fx.pose]
+        lifts = (0.0, 0.002, 0.010, 0.030)
+        hits = {}
+        for dz in lifts:
+            frames = forward_kinematics(robot, q, Pose(np.array([0.0, 0.0, dz])))
+            for ln, shapes in link_shapes.items():
+                vol, worst = _brep_overlap(jig, Pose(), shapes, frames[ln])
+                if vol > min_volume_mm3:
+                    hits.setdefault(f"+{dz * 1000:.0f}mm", {})[ln] = {
+                        "volume_mm3": round(vol, 1),
+                        "parts": worst,
+                    }
+        held = "+0mm" not in hits
+        out.append(
+            CheckResult(
+                f"fixture.{fx.name}.clearance",
+                "pass" if held else "fail",
+                f"robot in pose '{fx.pose}' {'sits in' if held else 'INTERFERES with'} the fixture",
+                details=hits.get("+0mm", {}),
+            )
+        )
+        lift_hits = {k: v for k, v in hits.items() if k != "+0mm"}
+        out.append(
+            CheckResult(
+                f"fixture.{fx.name}.insertion",
+                "pass" if not lift_hits else "fail",
+                "robot can be lowered vertically into the fixture"
+                if not lift_hits
+                else "parts collide while lowering the robot into the fixture",
+                details=lift_hits,
+            )
+        )
+        e = fixture_angle_errors(robot, fx)
+        worst = max(e["joints"].values())
+        ok = worst <= fx.max_angle_error and not e["unconstrained"]
+        out.append(
+            CheckResult(
+                f"fixture.{fx.name}.angle_error",
+                "pass" if ok else "fail",
+                (
+                    f"joints not determined by the fixture: {e['unconstrained']}; "
+                    if e["unconstrained"]
+                    else ""
+                )
+                + f"worst-case joint error {np.degrees(worst):.2f} deg ({worst * TICKS_PER_RAD:.0f} ticks) "
+                f"from print/fit tolerances (need <= {np.degrees(fx.max_angle_error):.2f} deg)",
+                value=round(worst, 5),
+                limit=fx.max_angle_error,
+                details={
+                    "per_joint_deg": {k: round(float(np.degrees(v)), 3) for k, v in e["joints"].items()},
+                    "jacobian_condition": round(e["cond"], 1),
+                },
+            )
+        )
+    return out
 
 
 def summarize(results: list[CheckResult]) -> dict:

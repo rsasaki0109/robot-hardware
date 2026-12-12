@@ -37,6 +37,16 @@ re-running `rhw check q1`.
 - [ ] The chassis STL has a few tessellation T-junctions. Slicers repair these automatically.
 - [ ] The actuator model (kp, damping, armature) is a guess. A system-identification bench is on the roadmap.
 
+## Calibration jig
+
+`rhw build q1` also generates a two-piece calibration jig (`print/calib_jig_half.stl`, print 2×), which
+holds the robot in pose `calib` (roll 0, thigh ±0.65 rad, knee ∓1.3 rad). The jig is tooling, so it is
+listed under *Tooling* in `bom.md` and excluded from the robot's cost and mass. Its design rules are
+`fixture.calib_jig.{clearance,insertion,angle_error}`. The worst-case calibration error comes from the assumed
+print tolerance and clearances (params `calib.*`). It is an UNVERIFIED estimate. See `docs/bringup.md` §5.
+
+![Q1 on the calibration jig (viewer)](../../docs/images/q1-calib-jig.png)
+
 ## Files
 
 - `params.yaml`: all design parameters.

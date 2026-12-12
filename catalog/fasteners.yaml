@@ -28,6 +28,20 @@ m3x8_screw:
   price: {usd: 0.05, as_of: "2026-12"}
   sources: ["generic"]
   verified: false
+m3x12_screw:
+  category: fastener
+  name: M3 x 12 socket head cap screw (ISO 4762)
+  mass: 0.0012
+  price: {usd: 0.05, as_of: "2026-12"}
+  sources: ["generic"]
+  verified: false
+m3_hex_nut:
+  category: fastener
+  name: M3 hex nut (ISO 4032)
+  mass: 0.0004
+  price: {usd: 0.02, as_of: "2026-12"}
+  sources: ["generic"]
+  verified: false
 m3_heat_set_insert:
   category: fastener
   name: M3 brass heat-set insert, 4.0 mm OD x 5 mm

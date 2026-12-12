@@ -77,6 +77,36 @@ class Joint:
 
 
 @dataclass
+class Locator:
+    """A fixture feature that holds a robot site (e.g. a foot socket) to +-``tol_mm`` per axis."""
+
+    link: str
+    site: str
+    tol_mm: float
+
+
+@dataclass
+class Fixture:
+    """A printed tool that holds the robot in a named pose (calibration jig, assembly gauge, ...).
+
+    ``parts`` are placed in the robot *base frame* while the robot is in ``pose``; each part's ``make``
+    returns a build123d solid in that frame (mm), and the same part may be placed more than once.
+    The base is located to +-``base_tol_mm`` (x, y) and +-``base_yaw_tol`` (rad); ``locators`` hold sites.
+    ``checks.check_fixtures`` turns these tolerances into worst-case joint-angle errors.
+    """
+
+    name: str
+    pose: str
+    parts: list[tuple[PrintedPart, Pose]]
+    locators: list[Locator] = field(default_factory=list)
+    base_tol_mm: float = 0.0
+    base_yaw_tol: float = 0.0
+    max_angle_error: float = 0.02  # rad, design requirement for every located joint
+    title: str = ""
+    usage: str = ""
+
+
+@dataclass
 class Robot:
     name: str
     root: str
@@ -87,6 +117,7 @@ class Robot:
     extra_items: dict[str, int] = field(default_factory=dict)  # BOM items not placed in CAD
     electrical: dict[str, Any] = field(default_factory=dict)
     meta: dict[str, Any] = field(default_factory=dict)
+    fixtures: list[Fixture] = field(default_factory=list)
 
     def link(self, name: str) -> Link:
         for lk in self.links:
@@ -126,6 +157,12 @@ class Robot:
                 j = self.joint(jn)
                 if not (j.lower <= q <= j.upper):
                     raise ValueError(f"pose {pose_name}: {jn}={q:.3f} outside [{j.lower:.3f},{j.upper:.3f}]")
+        for fx in self.fixtures:
+            if fx.pose not in self.poses:
+                raise ValueError(f"fixture {fx.name}: unknown pose {fx.pose!r}")
+            for loc in fx.locators:
+                if loc.site not in self.link(loc.link).sites:
+                    raise ValueError(f"fixture {fx.name}: no site {loc.link}/{loc.site}")
 
     def topo_links(self) -> list[str]:
         """Links in depth-first order from the root."""

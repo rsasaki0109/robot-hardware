@@ -69,6 +69,31 @@ def write_assembly(res: BuildResult, out: Path, drawings: bool = True) -> Path:
                 f"| `print/{pp.geometry_key}.stl` | {qty[pp.geometry_key]} | {mat.name} | {hours:.1f} h | "
                 f"{pp.notes or ''} | [view]({svg}) |"
             )
+    if robot.fixtures:
+        L += [
+            "",
+            "**Tooling** (not part of the robot; checked by `fixture.*` in report.json):",
+            "",
+            "| Part | Qty | Material | Est. time/pc | Notes | Drawing |",
+            "|---|---:|---|---:|---|---|",
+        ]
+        fq = Counter(p.geometry_key for p in res.fixture_printed)
+        done = set()
+        for fx in robot.fixtures:
+            for pp, _ in fx.parts:
+                if pp.geometry_key in done:
+                    continue
+                done.add(pp.geometry_key)
+                info = next(p for p in res.fixture_printed if p.geometry_key == pp.geometry_key)
+                mat = cat.material(pp.material)
+                hours = info.volume_cm3 * mat.effective_fill * 1000 / PRINT_RATE_MM3_S / 3600
+                svg = f"drawings/{pp.geometry_key}.svg"
+                if drawings:
+                    part_drawing(res.fixture_shapes[pp.geometry_key], out / svg)
+                L.append(
+                    f"| `print/{pp.geometry_key}.stl` | {fq[pp.geometry_key]} | {mat.name} | {hours:.1f} h | "
+                    f"{fx.title}. {pp.notes or ''} | [view]({svg}) |"
+                )
     L += [
         "",
         "## 2. Prepare the servos (before mounting anything)",
@@ -134,7 +159,13 @@ def write_assembly(res: BuildResult, out: Path, drawings: bool = True) -> Path:
         "2. First power-on from a **current-limited bench supply** (e.g. 12 V, 1 A limit), with the robot lifted or "
         "the bench clamped.",
         f"3. `rhw hw scan {robot.name}`: every expected ID must answer.",
-        f"4. Hold the mechanism in the zero pose (torque off), then run `rhw hw calibrate {robot.name} --pose zero --write`.",
+        *(
+            [f"4. **{fx.title}**: {fx.usage}" for fx in robot.fixtures[:1]]
+            or [
+                "4. Hold the mechanism in the zero pose (torque off), then run "
+                f"`rhw hw calibrate {robot.name} --pose zero --write`."
+            ]
+        ),
         f"5. `rhw hw read {robot.name}`: move each joint by hand and confirm the sign matches the viewer sliders.",
         "6. Only then enable torque, using the low `torque_limit` from hardware.yaml.",
         "",

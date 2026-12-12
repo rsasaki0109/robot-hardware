@@ -76,6 +76,11 @@ class BuildResult:
     printed: list[PrintedInfo] = field(default_factory=list)
     purchased: list[tuple[str, PurchasedPart]] = field(default_factory=list)
     hardware: Counter = field(default_factory=Counter)
+    # fixtures (tooling): kept apart from the robot's own parts, mass and cost
+    fixture_printed: list[PrintedInfo] = field(default_factory=list)
+    fixture_hardware: Counter = field(default_factory=Counter)
+    fixture_visuals: dict[str, list[Visual]] = field(default_factory=dict)
+    fixture_shapes: dict[str, object] = field(default_factory=dict)  # geometry_key -> mm solid
     timings: dict[str, float] = field(default_factory=dict)
 
     @property
@@ -200,8 +205,47 @@ def build_robot(
     res.timings["cad_s"] = time.perf_counter() - t0
     if step and assembly_step and assembly:
         export_step(Compound(children=assembly), str(out / "cad" / "assembly.step"))
+    t1 = time.perf_counter()
+    build_fixtures(res, step=step)
+    res.timings["fixtures_s"] = time.perf_counter() - t1
     res.timings["total_s"] = time.perf_counter() - t0
     return res
+
+
+def build_fixtures(res: BuildResult, step: bool = True) -> None:
+    """Export fixture parts (print/, cad/, meshes/) and record them separately from the robot."""
+    cat, out = res.catalog, res.out_dir
+    for fx in res.robot.fixtures:
+        visuals = []
+        for pp, pose in fx.parts:
+            key = pp.geometry_key
+            if key not in res.fixture_shapes:
+                shape = pp.make()
+                res.fixture_shapes[key] = shape
+                mesh = _export_mesh_m(shape, out / "meshes" / f"{key}.stl", out / "print" / f"{key}.stl")
+                if step:
+                    export_step(shape, str(out / "cad" / f"{key}.step"))
+                mat = cat.material(pp.material)
+                mp = brep_mass_props(shape, mat.density * mat.effective_fill)
+                bb = shape.bounding_box()
+                info = PrintedInfo(
+                    f"fixture:{fx.name}",
+                    pp.name,
+                    key,
+                    pp.material,
+                    float(shape.volume) / 1000.0,
+                    mp.mass,
+                    (round(bb.size.X, 2), round(bb.size.Y, 2), round(bb.size.Z, 2)),
+                    bool(mesh.is_watertight),
+                    bool(shape.is_valid),
+                )
+            else:
+                info = next(i for i in res.fixture_printed if i.geometry_key == key)
+            res.fixture_printed.append(info)
+            for hw_id, n in pp.hardware.items():
+                res.fixture_hardware[hw_id] += n
+            visuals.append(Visual(pp.name, f"meshes/{key}.stl", pose, (0.95, 0.55, 0.1, 0.55), "fixture"))
+        res.fixture_visuals[fx.name] = visuals
 
 
 def _zero_pose_link_frames(robot: Robot) -> dict[str, Pose]:

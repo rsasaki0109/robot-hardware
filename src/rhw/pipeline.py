@@ -65,6 +65,7 @@ def run(
     results += C.check_actuator_models(res)
     if interference:
         results += C.check_interference(res)
+        results += C.check_fixtures(res)
     custom = getattr(robot_module(robot.meta["design"]), "checks", None)
     if custom:
         results += custom(res)

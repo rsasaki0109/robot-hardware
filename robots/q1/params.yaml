@@ -30,6 +30,13 @@ limits:                 # rad; "front" values, rear legs are mirrored
 stand:
   hip_pitch: 0.65       # |thigh angle| from vertical in the nominal standing pose
   foot_splay: 20.0      # feet moved outward (mm) via hip roll: open-loop trot is unstable without it
+calib:                  # calibration jig, see fixture.calib_jig.* checks and docs/bringup.md
+  hip_pitch: 0.65       # |thigh angle| from vertical in pose `calib` (roll 0, knee = 2x): far from singular
+  foot_clearance: 0.3   # radial clearance foot ball -> socket (mm)
+  locate_clearance: 0.2 # chassis vs side rails / floor-slot pins, per side (mm)
+  print_tolerance: 0.2  # assumed FDM dimensional error (mm), added to every fit in the error budget
+  wall: 3.0
+  max_angle_error_deg: 1.0   # requirement: worst-case calibration error per joint
 printer:
   bed: [220.0, 220.0, 220.0]   # conservative: fits Prusa MK4 / Bambu A1 / Ender-3 class
   min_wall: 1.2

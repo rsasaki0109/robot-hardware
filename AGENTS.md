@@ -66,6 +66,9 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
   `drivers/emulator.py` is a byte-level bus emulator backed by MuJoCo, with hidden "true" parameters.
 - `src/rhw/hw.py` holds the bring-up tools (scan, calibrate, bench logging). `src/rhw/sysid.py` identifies the
   actuator model. Only hardware-sourced results in `catalog/sysid/` change the catalog.
+- Fixtures (`model.Fixture`, e.g. Q1's `calib_jig`) are printed tooling generated with the robot. They are
+  checked by `checks.check_fixtures` (fit, insertion path, worst-case joint-angle error) and are listed as
+  `tooling` in the BOM.
 - `src/rhw/export/assembly.py` writes the assembly guide and SVG part drawings.
 - `robots/bench1/` is the 1-DoF actuator test stand (a fixed-base robot: `meta.fixed_base`, `hold` pose).
 - `robots/q1/` is the first robot. `robot.py` may define `checks(res)` for robot-specific rules.

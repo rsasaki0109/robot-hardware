@@ -19,13 +19,23 @@ from __future__ import annotations
 from functools import partial
 
 import numpy as np
-from build123d import Axis, Box, Cylinder, Plane, Pos, Sphere, mirror
+from build123d import Axis, Box, Cylinder, Plane, Pos, Rot, Sphere, mirror
 
 from rhw.cadlib import box_visual, horn_bolt_holes, place, rounded_bar, servo_case_box, servo_visual
 from rhw.catalog import Catalog
 from rhw.control.leg3 import Leg3
-from rhw.geometry import Pose, frame_from_xz
-from rhw.model import Collision, Joint, Link, PrintedPart, PurchasedPart, Robot
+from rhw.geometry import Pose, axis_angle, frame_from_xz
+from rhw.model import (
+    Collision,
+    Fixture,
+    Joint,
+    Link,
+    Locator,
+    PrintedPart,
+    PurchasedPart,
+    Robot,
+    site_positions,
+)
 
 LEGS = {"FL": (1, 1), "FR": (1, -1), "RL": (-1, 1), "RR": (-1, -1)}
 MM = 1e-3
@@ -170,6 +180,60 @@ class Q1Geometry:
         slot_bot = -self.L2 + 4 - self.lw / 2 - 0.2
         ball -= Pos(0, fy, (slot_top + slot_bot) / 2) * Box(self.lw + 0.4, self.lt + 0.4, slot_top - slot_bot)
         return _mirror(ball, 1, sy)
+
+    # ---- calibration jig (tooling, not part of the robot) -----------------------------------------
+    def calib_jig_half(self, feet: list[tuple[float, float, float]]):
+        """Front half of the calibration jig in the base frame (mm) with the robot in pose ``calib``.
+
+        The chassis rests on the mating wall and the pin column, two side rails locate y/yaw, a pin in the front floor slot
+        locates x, and a hemispherical socket holds each foot ball. The rear half is the same part
+        rotated 180 deg about z (tongue/groove + 2 M3 bolts join the halves at x = 0)."""
+        cp = self.p["calib"]
+        t, fc, lc = cp["wall"], cp["foot_clearance"], cp["locate_clearance"]
+        zc = -self.body_h / 2  # chassis underside
+        fz = feet[0][2]
+        zt = fz - self.fr - t  # table plane
+        w2 = self.body_w / 2
+        yo = w2 + lc + t
+        xe = self.hx - 40.0
+        top = zc - zt
+
+        def box(x0, x1, y0, y1, z0, z1):
+            return Pos((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2) * Box(x1 - x0, y1 - y0, z1 - z0)
+
+        def diamond(axis: str, u0, u1, z0, z1, thick, at):
+            """Rhombic window (45 deg overhangs print without support) through a wall."""
+            h = min(u1 - u0, z1 - z0) / 2
+            d = Box(h * np.sqrt(2), thick + 2, h * np.sqrt(2)).rotate(Axis.Y, 45)
+            if axis == "x":  # wall normal along x
+                d = d.rotate(Axis.Z, 90)
+                return Pos(at, (u0 + u1) / 2, (z0 + z1) / 2) * d
+            return Pos((u0 + u1) / 2, at, (z0 + z1) / 2) * d
+
+        mw = 6.0  # mating wall: holds tongue/groove and the bolts
+        part = box(0, xe, -yo, yo, zt, zt + t)  # base plate
+        part += box(0, mw, -yo, yo, zt, zc)  # mating wall
+        for sy in (1, -1):  # side rails, rise 8 mm along the chassis sides
+            part += box(0, xe, *sorted((sy * (w2 + lc), sy * yo)), zt, zc + 8)
+        part += box(22, 38, -5, 5, zt, zc)  # column under the floor slot (carries the pin)
+        part += box(30 - (8 - lc), 30 + (8 - lc), -3, 3, zc, zc + self.floor - 0.4)  # pin -> slot at x=30
+        # lightening windows (walls stay continuous at top, bottom and around the bolts)
+        zw0, zw1 = zt + 24, zc - 20
+        for sy in (1, -1):
+            part -= diamond("x", *sorted((sy * 10, sy * (yo - 8))), zw0, zw1, mw, mw / 2)
+            part -= diamond("y", 6, xe - 6, zw0, zw1, t, sy * (yo - t / 2))
+        for x, y, _ in feet:
+            part += box(mw, x, y - 6, y + 6, zt, zt + 6)  # beam to the socket
+            r_tower = self.fr + fc + t
+            part += Pos(x, y, (zt + fz + fc) / 2) * Cylinder(r_tower, fz + fc - zt)
+            part -= Pos(x, y, fz + fc) * Sphere(self.fr + fc)
+        # tongue (+y) / groove (-y) so two copies interlock; bolt holes through the mating wall
+        part += box(-3, 0, 16, 24, zt, zt + 20)
+        part -= box(0, 3.3, -24.15, -15.85, zt - 1, zt + 20.15)
+        for sy in (1, -1):
+            part -= Pos(mw / 2, sy * (yo - 12), zc - 12) * Rot(0, 90, 0) * Cylinder(1.7, mw + 2)
+        assert top > 20, "calibration pose leaves no room under the chassis"
+        return part
 
     # ---- poses ----------------------------------------------------------------------------------
     def roll_servo_pose(self, sx, sy):
@@ -395,6 +459,13 @@ def build(params: dict, cat: Catalog) -> Robot:
         p[1] += np.sign(p[1]) * splay
         poses["stand"].update(dict(zip(lm["joints"], (float(v) for v in L3.ik(p)))))
 
+    # calibration pose: roll 0, thigh at +-calib.hip_pitch, shank back under the pitch axis (well conditioned)
+    cal = params["calib"]["hip_pitch"]
+    poses["calib"] = {}
+    for lm in legs_meta.values():
+        kd = lm["knee_dir"]
+        poses["calib"].update(dict(zip(lm["joints"], (0.0, -kd * cal, 2 * kd * cal))))
+
     robot = Robot(
         name=params["name"],
         root="base",
@@ -412,7 +483,37 @@ def build(params: dict, cat: Catalog) -> Robot:
             "roll_servo_gap_mm": 2 * g.roll_inner - 2 * g.c,
         },
     )
+    robot.fixtures.append(calibration_jig(g, robot))
     return robot
+
+
+def calibration_jig(g: Q1Geometry, robot: Robot) -> Fixture:
+    cp = robot.params["calib"]
+    sp = site_positions(robot, robot.poses["calib"])
+    feet = [tuple(float(v) / MM for v in sp[f"{leg}_shank/foot"]) for leg in ("FL", "FR")]
+    half = PrintedPart(
+        "calib_jig_half",
+        "calib_jig_half",
+        partial(g.calib_jig_half, feet),
+        robot.params["material"],
+        hardware={"m3x12_screw": 1, "m3_hex_nut": 1},
+        notes="print 2x, base plate on the bed; tooling, not part of the robot",
+    )
+    pt, lc = cp["print_tolerance"], cp["locate_clearance"]
+    rail_len = 2 * (g.hx - 40.0)
+    return Fixture(
+        name="calib_jig",
+        pose="calib",
+        parts=[(half, Pose()), (half, Pose(np.zeros(3), axis_angle((0, 0, 1), np.pi)))],
+        locators=[Locator(f"{leg}_shank", "foot", cp["foot_clearance"] + pt) for leg in LEGS],
+        base_tol_mm=lc + pt,
+        base_yaw_tol=2 * (lc + pt) / rail_len,
+        max_angle_error=float(np.radians(cp["max_angle_error_deg"])),
+        title="Calibration jig (2 printed halves, bolted together)",
+        usage="Bolt the two halves together on a flat table. Torque OFF: bend each leg to the calib pose "
+        "(knees outward), lower the robot so the floor-slot pins and side rails seat the chassis and every "
+        "foot sits in its socket, press the feet down, then run `rhw hw calibrate q1 --pose calib --write`.",
+    )
 
 
 def checks(res) -> list:
