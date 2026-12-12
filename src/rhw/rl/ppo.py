@@ -106,11 +106,18 @@ class _RunningStats:
         self.n, self.mean, self.m2, self.floor = 0, np.zeros(dim), np.zeros(dim), floor
 
     def update(self, x):
-        for row in x:
-            self.n += 1
-            d = row - self.mean
-            self.mean += d / self.n
-            self.m2 += d * (row - self.mean)
+        """Batch update (Chan et al.), equal to adding the rows one by one."""
+        x = np.asarray(x, float)
+        nb = x.shape[0]
+        if nb == 0:
+            return
+        mb = x.mean(0)
+        m2b = ((x - mb) ** 2).sum(0)
+        n = self.n + nb
+        d = mb - self.mean
+        self.mean = self.mean + d * nb / n
+        self.m2 = self.m2 + m2b + d**2 * self.n * nb / n
+        self.n = n
 
     @property
     def sd(self):
@@ -127,7 +134,9 @@ def _export(net, stats) -> MLPPolicy:
     )
 
 
-def train(factory, cfg: PPOConfig, log=print):
+def train(factory, cfg: PPOConfig, log=print, vec=None):
+    """``vec``: a vectorised environment to collect experience with (e.g. ``rhw.rl.warp_env.WarpVecEnv``);
+    default: ``factory`` environments in worker processes. Validation always uses ``factory`` environments."""
     import torch
     from torch import nn
 
@@ -136,7 +145,7 @@ def train(factory, cfg: PPOConfig, log=print):
     probe = factory()
     od, ad = probe.obs_dim, probe.act_dim
     workers = cfg.workers or mp.cpu_count()
-    n_env = workers * cfg.envs_per_worker
+    n_env = vec.n if vec is not None else workers * cfg.envs_per_worker
 
     def mlp(out, zero_last=False):
         layers, last = [], od
@@ -159,7 +168,8 @@ def train(factory, cfg: PPOConfig, log=print):
     net = AC()
     opt = torch.optim.Adam(net.parameters(), lr=cfg.lr)
     stats = _RunningStats(od, probe.obs_sd_floor)
-    vec = VecEnv(factory, workers, cfg.envs_per_worker, cfg.seed)
+    if vec is None:
+        vec = VecEnv(factory, workers, cfg.envs_per_worker, cfg.seed)
     stats.update(vec.obs)
 
     def norm(o):

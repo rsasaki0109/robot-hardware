@@ -14,6 +14,7 @@ The CLI still refuses real hardware: the guided real bring-up (jig, floor, promp
 from __future__ import annotations
 
 import csv
+import dataclasses
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -186,6 +187,18 @@ def write_log(path: Path, rows: list[dict], meta: dict) -> None:
             w.writerows(rows)
 
 
+@dataclass(frozen=True)
+class Stress:
+    """Disturbances for the gate's stress runs (rhw.terrain): rough floor relief and push kicks. ASSUMPTIONS
+    (an indoor floor with thresholds and cables, a firm shove), larger than the trot handles reliably."""
+
+    terrain_m: float = 0.025
+    push_dv: float = 0.5
+
+
+DEFAULT_STRESS = Stress()
+
+
 def rehearse_once(
     robot: Robot,
     build_dir: Path,
@@ -197,21 +210,29 @@ def rehearse_once(
     log_dir: Path | None = None,
     require_gate: bool = False,
     operator=None,
+    stress: Stress | None = None,
 ) -> dict:
     """The guided bring-up (rhw.bringup) on one emulated robot: hidden servo parameters, delay, mounting
-    offsets and IMU errors; an emulated operator does the physical steps (jig, floor)."""
+    offsets and IMU errors; an emulated operator does the physical steps (jig, floor). With ``stress``, the
+    floor is rough and the operator shoves the robot while it walks."""
     from .bringup import EmulatedOperator, emulate_saved_calibration, guided_run
     from .drivers import bno08x as bno
     from .drivers.emulator import EmulatedBno08x
     from .hw import open_session
+    from .terrain import Pushes, rough_floor
 
-    sess = open_session(robot, build_dir, emulate=True, seed=seed, keyframe="calib")
+    scene = "scene_rough.xml" if stress else "scene.xml"
+    sess = open_session(robot, build_dir, emulate=True, seed=seed, keyframe="calib", scene=scene)
+    if stress:
+        rough_floor(sess.plant.m, np.random.default_rng(seed + 21), stress.terrain_m)
     emulate_saved_calibration(sess, robot)
     cfg = bno.ImuConfig.from_hardware_yaml(robot.meta["hardware"])
     dev = EmulatedBno08x(sess.plant, robot.root, mount=cfg.mount, seed=seed)
     imu = bno.Bno08x(dev, sess.clock, cfg.mount, cfg.rate_hz)  # the real driver, on the emulated I2C bytes
     imu.start()
     op = (operator or EmulatedOperator)(sess.plant)  # factory: plant -> operator
+    if stress and getattr(op, "pushes", False) is None:
+        op.pushes, op.push_seed = Pushes(stress.push_dv), seed + 31
     tl = torque_limit if torque_limit is not None else robot.meta["hardware"]["safety"]["torque_limit"]
     truth = partial(sess.plant.base_position, robot.root)
     b = guided_run(
@@ -231,6 +252,7 @@ def rehearse_once(
         "max_tilt_deg": round(w.max_tilt_deg, 1),
         "torque_limit": tl,
         "command_vx": command_vx,
+        "stress": dataclasses.asdict(stress) if stress else None,
         "policy_params_match": PolicyController(robot, policy_json, command_vx).params_match,
         "imu_packets_dropped_walking": getattr(w, "imu_dropped", 0),
         "bringup": b.measured,
@@ -262,8 +284,10 @@ def rehearse(
     duration: float = 10.0,
     torque_limit: float | None = None,
     baseline: bool = False,
+    stress: Stress | None = DEFAULT_STRESS,
 ) -> dict:
-    """``rehearse_once`` over several emulated robots; optionally the zero policy (open-loop trot) too."""
+    """``rehearse_once`` over several emulated robots; with ``baseline`` the zero policy (open-loop trot) too,
+    on the flat floor and, unless ``stress`` is None, under the stress disturbances, and the gate."""
 
     log_dir = Path(build_dir) / "runs"
     runs = [
@@ -282,18 +306,45 @@ def rehearse(
         zero = LinearPolicy.zeros(obs_dim, n).to_json(spec)
         b = [rehearse_once(robot, build_dir, zero, s, command_vx, duration, torque_limit) for s in seeds]
         out["open_loop_trot"] = _aggregate(b, command_vx)
-        out["gate"] = gate(out["policy"], out["open_loop_trot"])
+        st = None
+        if stress is not None:
+            ps = [
+                rehearse_once(
+                    robot, build_dir, policy_json, s, command_vx, duration, torque_limit, stress=stress
+                )
+                for s in seeds
+            ]
+            bs = [
+                rehearse_once(robot, build_dir, zero, s, command_vx, duration, torque_limit, stress=stress)
+                for s in seeds
+            ]
+            st = out["stress"] = {
+                "conditions": dataclasses.asdict(stress),
+                "policy": _aggregate(ps, command_vx),
+                "open_loop_trot": _aggregate(bs, command_vx),
+            }
+        out["gate"] = gate(out["policy"], out["open_loop_trot"], st)
     return out
 
 
-def gate(policy: dict, trot: dict) -> dict:
+STRESS_MIN_COMPLETION = 0.8  # ASSUMPTION: share of stress runs a policy must finish
+
+
+def gate(policy: dict, trot: dict, stress: dict | None = None) -> dict:
     """A policy may go to hardware only if, on the emulated robots, it never does worse than the open-loop trot:
-    it completes every run, tracks the commanded speed at least as well and drifts sideways no more."""
+    it completes every run, tracks the commanded speed at least as well and drifts sideways no more; and under
+    the stress disturbances (rough floor, shoves) it finishes most runs and at least as many as the trot.
+    Without stress results the gate fails (``stress_tested``)."""
     checks = {
         "trained_on_current_design": policy["params_match"],
         "completes_all_runs": policy["completed"] == policy["runs"],
         "no_fewer_completions_than_trot": policy["completed"] >= trot["completed"],
         "tracks_speed_at_least_as_well": policy["vx_tracking_rmse"] <= trot["vx_tracking_rmse"],
         "drifts_no_more_than_trot": policy["lateral_drift_rms_m"] <= trot["lateral_drift_rms_m"],
+        "stress_tested": stress is not None,
     }
+    if stress is not None:
+        sp, sb = stress["policy"], stress["open_loop_trot"]
+        checks["stress_completes_most_runs"] = sp["completed"] >= STRESS_MIN_COMPLETION * sp["runs"]
+        checks["stress_no_fewer_completions_than_trot"] = sp["completed"] >= sb["completed"]
     return {"pass": all(checks.values()), **checks}

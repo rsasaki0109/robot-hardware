@@ -47,6 +47,7 @@ def run(
     (out / f"{robot.name}.urdf").write_text(to_urdf(res, mesh_prefix=""))
     (out / f"{robot.name}.xml").write_text(to_mjcf(res))
     (out / "scene.xml").write_text(scene_xml(f"{robot.name}.xml", robot.name))
+    (out / "scene_rough.xml").write_text(scene_xml(f"{robot.name}.xml", robot.name, rough=True))
     (out / "isaaclab_cfg.py").write_text(isaaclab_cfg(res))
     if ros2:
         write_ros2_package(res, out / "ros2")

@@ -77,7 +77,13 @@ def emulated_battery(robot, seed: int, soc: float | None = None):
 
 
 def open_session(
-    robot, build_dir: Path, emulate: bool, port: str | None = None, seed: int = 0, keyframe: str | None = None
+    robot,
+    build_dir: Path,
+    emulate: bool,
+    port: str | None = None,
+    seed: int = 0,
+    keyframe: str | None = None,
+    scene: str = "scene.xml",
 ) -> Session:
     hw = robot.meta["hardware"]
     joints, limits = ft.from_hardware_yaml(hw, robot)
@@ -90,7 +96,7 @@ def open_session(
     truth, offset_err = hidden_truth(robot, seed)
     phys = {j.id: ft.JointMap(j.id, j.sign, j.offset + offset_err[n]) for n, j in joints.items()}
     names = {j.id: n for n, j in joints.items()}
-    plant = EmulatedPlant(Path(build_dir) / "scene.xml", truth, phys, names, keyframe=keyframe)
+    plant = EmulatedPlant(Path(build_dir) / scene, truth, phys, names, keyframe=keyframe)
     plant.battery = emulated_battery(robot, seed)
     return Session(ft.FeetechBus(EmulatedPort(plant), joints, limits, max_step), SimClock(plant), True, plant)
 

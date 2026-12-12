@@ -22,6 +22,7 @@ dependencies = [
 dev = ["pytest>=8", "ruff>=0.6", "yourdfpy>=0.0.56", "reuse>=4"]
 hw = ["pyserial>=3.5"]
 rl = ["torch>=2.2"]  # training only (rhw rl train --algo ppo); policies run with numpy
+warp = ["torch>=2.2", "mujoco-warp>=4.1", "warp-lang>=1.10"]  # GPU training backend (rhw rl train --backend warp)
 
 [project.scripts]
 rhw = "rhw.cli:main"

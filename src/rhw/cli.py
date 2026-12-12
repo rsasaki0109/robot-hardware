@@ -322,7 +322,7 @@ def cmd_sysid_demo(a) -> int:
 
 def cmd_run(a) -> int:
     """Run a trained policy through the real driver stack: guided bring-up on hardware, or the emulator."""
-    from .runtime import rehearse
+    from .runtime import Stress, rehearse
 
     if not a.emulate:
         if not a.ack:
@@ -373,6 +373,7 @@ def cmd_run(a) -> int:
         a.duration,
         a.torque_limit,
         baseline=a.baseline,
+        stress=None if a.no_stress else Stress(a.stress_terrain, a.stress_push),
     )
     print(json.dumps(out if len(seeds) > 1 else out["runs"][0], indent=1))
     if "gate" in out and a.record:  # store the emulator gate result in the policy file itself
@@ -384,6 +385,7 @@ def cmd_run(a) -> int:
             "duration_s": a.duration,
             "policy": out["policy"],
             "open_loop_trot": out["open_loop_trot"],
+            "stress": out.get("stress"),
         }
         Path(a.policy).write_text(json.dumps(spec))
         print(f"gate result recorded in {a.policy}")
@@ -441,9 +443,10 @@ def _run_hardware(a) -> int:
 def _rl_factory(a):
     from functools import partial
 
-    from .rl.env import make_env
+    from .rl.env import EnvConfig, make_env
 
-    return partial(make_env, a.robot, a.variant, a.out)
+    cfg = EnvConfig(terrain_m=getattr(a, "terrain", 0.0), push_dv=getattr(a, "push", 0.0))
+    return partial(make_env, a.robot, a.variant, a.out, cfg)
 
 
 def cmd_rl_train(a) -> int:
@@ -460,7 +463,15 @@ def cmd_rl_train(a) -> int:
         from .rl.ppo import train as train_ppo
 
         cfg = PPOConfig(total_steps=a.steps, seed=a.seed, workers=a.workers)
-        pol, hist = train_ppo(factory, cfg)
+        vec = None
+        if a.backend == "warp":  # batched MuJoCo Warp simulation (GPU); validation stays on the reference env
+            from .catalog import load_catalog
+            from .rl.warp_env import WarpVecEnv
+
+            cfg = dataclasses.replace(cfg, horizon=24, minibatch=max(1024, a.nworld * 24 // 4))
+            scene = Path(a.out) / env.robot.name / "scene.xml"
+            vec = WarpVecEnv(scene, env.robot, load_catalog(), env.cfg, a.nworld, a.device, a.seed)
+        pol, hist = train_ppo(factory, cfg, vec=vec)
     else:
         from .rl.ars import train as train_ars
 
@@ -475,7 +486,13 @@ def cmd_rl_train(a) -> int:
     base = evaluate(factory, LinearPolicy.zeros(env.obs_dim, env.act_dim), workers=a.workers)
     ev = evaluate(factory, pol, workers=a.workers)
     out = Path(a.output or Path(a.out) / env.robot.name / "rl" / "policy.json")
-    save_policy(out, pol, env, {a.algo: dataclasses.asdict(cfg), "eval": ev, "baseline_eval": base})
+    meta = {a.algo: dataclasses.asdict(cfg), "eval": ev, "baseline_eval": base}
+    if a.algo == "ppo":
+        meta["backend"] = {
+            "name": a.backend,
+            **({"nworld": a.nworld, "device": a.device} if a.backend == "warp" else {}),
+        }
+    save_policy(out, pol, env, meta)
     (out.with_suffix(".history.json")).write_text(json.dumps(hist, default=float))
     _print_eval(base, ev)
     print(f"-> {out}")
@@ -598,6 +615,13 @@ def main(argv=None) -> int:
     r.add_argument("--seeds", type=int, default=1, help="number of emulated robots (seed, seed+1, ...)")
     r.add_argument("--baseline", action="store_true", help="also run the open-loop trot and apply the gate")
     r.add_argument("--record", action="store_true", help="write the gate result into the policy file")
+    r.add_argument(
+        "--stress-terrain", type=float, default=0.025, help="gate stress runs: rough floor relief (m)"
+    )
+    r.add_argument("--stress-push", type=float, default=0.5, help="gate stress runs: push kicks (m/s)")
+    r.add_argument(
+        "--no-stress", action="store_true", help="skip the stress runs (the gate then fails: stress_tested)"
+    )
     r.add_argument("--vx", type=float, default=0.15)
     r.add_argument("--duration", type=float, default=10.0)
     r.add_argument("--torque-limit", type=float, help="fraction of stall torque (default: hardware.yaml)")
@@ -621,6 +645,16 @@ def main(argv=None) -> int:
             f.add_argument("--iters", type=int, default=60, help="ARS iterations")
             f.add_argument("--directions", type=int, default=16)
             f.add_argument("--seed", type=int, default=0)
+            f.add_argument(
+                "--backend",
+                choices=("cpu", "warp"),
+                default="cpu",
+                help="PPO experience: CPU workers or MuJoCo Warp",
+            )
+            f.add_argument("--nworld", type=int, default=4096, help="--backend warp: parallel worlds")
+            f.add_argument("--device", default="cuda:0", help="--backend warp: warp device (cuda:0, cpu)")
+            f.add_argument("--terrain", type=float, default=0.0, help="rough floor relief (m), rhw.terrain")
+            f.add_argument("--push", type=float, default=0.0, help="push velocity kicks (m/s), rhw.terrain")
             f.add_argument("-o", "--output")
         else:
             f.add_argument("policy")

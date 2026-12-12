@@ -119,11 +119,13 @@ def test_gate_rules():
         "lateral_drift_rms_m": 0.2,
         "params_match": True,
     }
-    assert gate(good, trot)["pass"]
-    assert not gate({**good, "completed": 9}, trot)["pass"]
-    assert not gate({**good, "vx_tracking_rmse": 0.08}, trot)["pass"]
-    assert not gate({**good, "params_match": False}, trot)["pass"]
-    assert not gate({**good, "lateral_drift_rms_m": 0.6}, trot)["pass"]
+    st = {"policy": good, "open_loop_trot": trot}
+    assert gate(good, trot, st)["pass"]
+    assert not gate(good, trot)["pass"]  # stress runs are required (tests/test_terrain.py)
+    assert not gate({**good, "completed": 9}, trot, st)["pass"]
+    assert not gate({**good, "vx_tracking_rmse": 0.08}, trot, st)["pass"]
+    assert not gate({**good, "params_match": False}, trot, st)["pass"]
+    assert not gate({**good, "lateral_drift_rms_m": 0.6}, trot, st)["pass"]
 
 
 def test_committed_policy_runs_in_the_runtime(built):

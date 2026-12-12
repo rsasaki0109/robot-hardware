@@ -119,6 +119,8 @@ def test_check_gate(setup):
         "design_digest": design_digest(robot),
         "gate": {"pass": True, "command_vx": 0.15, "duration_s": 10},
     }
+    assert not check_gate(spec, robot, 0.15, 10.0)["gate_stress_tested"]  # recorded before the stress runs
+    spec["gate"]["stress_tested"] = True
     assert all(check_gate(spec, robot, 0.15, 10.0).values())
     assert not check_gate(spec, robot, 0.2, 10.0)["same_command_as_gate"]
     assert not check_gate(spec, robot, 0.15, 30.0)["no_longer_than_gate"]

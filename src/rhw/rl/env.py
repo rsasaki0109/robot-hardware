@@ -13,8 +13,8 @@ command delay are randomized over ``rhw.sysid.PRIOR_UNCERTAINTY`` (the same rang
 once ``catalog/sysid`` holds a hardware identification. This ties RL to the sim2real loop.
 
 The API follows Gymnasium (reset -> (obs, info), step -> (obs, reward, terminated, truncated, info)) without
-depending on it. The MJCF is MJX compatible, so the same task can be ported to MuJoCo Playground for GPU
-training; that port is not done yet.
+depending on it. ``rhw.rl.warp_env`` runs the same task batched on MuJoCo Warp for GPU training.
+Disturbances (``terrain_m``, ``push_dv``; ``rhw.terrain``) are off by default.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from ..control.gait import TrotGait
 from ..control.leg3 import legs_from_robot
 from ..model import Robot
 from ..sysid import PRIOR_UNCERTAINTY
+from ..terrain import Pushes, floor_height, rough_floor
 from .obs import (
     HEADING_DRIFT_DEG_PER_MIN,
     IMU_FUSION_TILT_DEG,
@@ -83,6 +84,8 @@ class EnvConfig:
     randomize: bool = True
     observe_heading: bool = True  # IMU relative yaw (drifting), lets the policy walk straight
     settle_s: float = 1.0  # hold the stand pose before the gait starts, as the runtime does after its ramp
+    terrain_m: float = 0.0  # rough floor (rhw.terrain), local relief uniform in [0, terrain_m] per episode
+    push_dv: float = 0.0  # base velocity kicks (m/s), see rhw.terrain.Pushes; 0 = none
     torque_limit: float | None = None  # fraction of stall torque; None = hardware.yaml safety.torque_limit
     max_goal_step: float | None = None  # rad per command, driver rate clamp; None = hardware.yaml
     weights: dict = field(
@@ -114,8 +117,13 @@ class LocomotionEnv:
     def __init__(self, scene_xml: Path | str, robot: Robot, catalog=None, cfg: EnvConfig | None = None):
         self.cfg = cfg or EnvConfig()
         self.robot = robot
+        scene_xml = Path(scene_xml)
+        if self.cfg.terrain_m > 0 and scene_xml.name == "scene.xml":
+            scene_xml = scene_xml.with_name("scene_rough.xml")
         self.m = mujoco.MjModel.from_xml_path(str(scene_xml))
         self.d = mujoco.MjData(self.m)
+        self.rough = scene_xml.name == "scene_rough.xml"
+        self.pushes = Pushes(self.cfg.push_dv)
         self.rand = randomization_for(robot, catalog) if catalog is not None else Randomization()
         m = self.m
         self.act_names = [m.actuator(i).name for i in range(m.nu)]
@@ -168,6 +176,9 @@ class LocomotionEnv:
         if seed is not None:
             self.rng = np.random.default_rng(seed)
         self._randomize()
+        if self.rough:
+            h = self.rng.uniform(0, self.cfg.terrain_m) if self.cfg.randomize else 0.0
+            rough_floor(self.m, self.rng, h)
         mujoco.mj_resetDataKeyframe(self.m, self.d, self.key)
         mujoco.mj_forward(self.m, self.d)
         for _ in range(int(round(self.cfg.settle_s / self.m.opt.timestep))):
@@ -186,6 +197,8 @@ class LocomotionEnv:
         self.heading_drift = np.radians(self.rng.uniform(lo_d, hi_d)) / 60.0  # rad/s
         tilt = np.radians(self.rng.uniform(0, self.rand.imu_tilt_deg)) if self.cfg.randomize else 0.0
         self.imu_tilt = _axis_angle(self.rng.normal(size=3), tilt)  # IMU orientation error (fusion + mount)
+        self.pushes.dv_mps = self.cfg.push_dv if self.cfg.randomize else 0.0
+        self.pushes.start(self.rng, 0.0)
         return self._obs(), {"command_vx": self.cmd, "delay_s": self.delay_sub * self.m.opt.timestep}
 
     def step(self, action: np.ndarray):
@@ -196,6 +209,7 @@ class LocomotionEnv:
         # same clamp as FeetechBus.safe_targets: the runtime cannot send larger steps either
         target = np.clip(target, self.last_target - self.max_goal_step, self.last_target + self.max_goal_step)
         self.last_target = target
+        self.pushes.maybe_push(self.d, self.t)
         tau2 = 0.0
         self.pending.append((self.substep + self.delay_sub, target))
         for _ in range(self.substeps):
@@ -223,7 +237,7 @@ class LocomotionEnv:
         }
         reward = float(sum(w[k] * v for k, v in terms.items()) * self.cfg.control_dt)
         self.last_action = a
-        fallen = _tilt(g) > 45 or self.d.qpos[2] < 0.04
+        fallen = _tilt(g) > 45 or self.d.qpos[2] - floor_height(self.m, *self.d.qpos[:2]) < 0.04
         if fallen:
             reward += w["fall"]
         truncated = self.t >= self.cfg.episode_s - 1e-9
@@ -302,7 +316,7 @@ def make_env(
     cat = load_catalog()
     robot = load_robot(name, variant, None, cat)
     out = Path(out_root or DEFAULT_OUT) / robot.name
-    if not (out / "scene.xml").exists():
+    if not (out / "scene_rough.xml").exists():
         run(
             name,
             variant,

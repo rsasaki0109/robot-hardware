@@ -75,6 +75,8 @@ class EmulatedOperator:
     decline: str | None = None
     misseat: dict = field(default_factory=dict)
     transcript: list = field(default_factory=list)
+    pushes: object = None  # rhw.terrain.Pushes: shoves the robot while it walks (stress test)
+    push_seed: int = 0
 
     def say(self, msg: str) -> None:
         self.transcript.append(msg)
@@ -90,6 +92,12 @@ class EmulatedOperator:
                 self.plant.d.qpos[self.plant.m.jnt_qposadr[self.plant.m.joint(joint).id]] += d
         elif step == "on_floor":
             self.plant.reset("stand")  # put down on its feet, limp: it folds onto its belly during the settle
+        elif step == "walk" and self.pushes is not None:
+            import numpy as np
+
+            p, plant = self.pushes, self.plant
+            p.start(np.random.default_rng(self.push_seed), plant.time)
+            plant.hooks.append(lambda: p.maybe_push(plant.d, plant.time))
         self.transcript.append("  -> yes")
         return True
 
@@ -166,6 +174,9 @@ def check_gate(spec: dict, robot, command_vx: float, duration: float) -> dict:
     g = spec.get("gate") or {}
     checks = {
         "gate_recorded_and_passed": bool(g.get("pass")),
+        "gate_stress_tested": bool(
+            g.get("stress_tested")
+        ),  # gates recorded before the stress runs do not count
         "trained_on_current_design": spec.get("design_digest") == design_digest(robot),
         "same_command_as_gate": g.get("command_vx") is not None and abs(command_vx - g["command_vx"]) < 1e-9,
         "no_longer_than_gate": g.get("duration_s") is not None and duration <= g["duration_s"] + 1e-9,
