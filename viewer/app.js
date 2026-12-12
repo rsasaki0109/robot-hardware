@@ -270,6 +270,22 @@ async function setupSim(base) {
   ctrl.onchange = vx.onchange = () => { if (simState.sim) resetSim(); };
 }
 
+// Point the camera at the whole robot from the default viewing direction (robots differ in size).
+function frameRobot() {
+  robotRoot.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(robotRoot);
+  if (box.isEmpty()) return;
+  const c = box.getCenter(new THREE.Vector3());
+  const r = box.getSize(new THREE.Vector3()).length() / 2;
+  const dist = r / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) * 0.9;
+  const dir = new THREE.Vector3(0.45, -0.45, 0.32).normalize();
+  controls.target.copy(c);
+  camera.position.copy(c).addScaledVector(dir, dist);
+  camera.near = dist / 100;
+  camera.far = dist * 100;
+  camera.updateProjectionMatrix();
+}
+
 async function loadRobot(name) {
   const base = `robots/${name}`;
   const data = await (await fetch(`${base}/robot.json`)).json();
@@ -283,6 +299,7 @@ async function loadRobot(name) {
   renderPanels(base, data, bom, report);
   await setupSim(base);
   applyPose(data, data.poses.stand ? "stand" : Object.keys(data.poses)[0]);
+  frameRobot();
   for (const id of ["show-purchased", "show-printed"]) {
     $(id).onchange = () => robotRoot.traverse((o) => {
       if (o.isMesh && o.userData.kind !== "fixture")

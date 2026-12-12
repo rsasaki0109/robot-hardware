@@ -92,6 +92,8 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
   `tooling` in the BOM.
 - `src/rhw/export/assembly.py` writes the assembly guide and SVG part drawings.
 - `robots/bench1/` is the 1-DoF actuator test stand (a fixed-base robot: `meta.fixed_base`, `hold` pose).
+- `robots/hm1/` is an 18-DoF humanoid (standing only, no gait yet). Its servos sit in derived cups (`HM1Geometry`);
+  joint limits come from the interference sweep.
 - `robots/q1/` is the first robot. `robot.py` may define `checks(res)` for robot-specific rules.
 - `catalog/` holds purchased parts and materials. `docs/` holds research, architecture, ADRs and the roadmap.
 

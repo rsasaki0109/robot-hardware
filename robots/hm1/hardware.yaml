@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+# HM1. Mapping from model joints to physical servos. `sign` and `offset` (rad) must be CALIBRATED on
+# the real robot: offset = model angle at which the servo reads its centre position (2048).
+bus: feetech
+port: /dev/ttyACM0
+baudrate: 1000000
+safety:
+  max_goal_step: 0.15     # rad per command, rate limit applied by the driver
+  torque_limit: 0.6       # fraction of max torque written to servos at startup (0..1)
+imu:
+  driver: bno08x
+  port: /dev/i2c-1
+  address: 0x4A           # 0x4B if SA0 is pulled high
+  rate_hz: 100
+  mount_rpy_deg: [0, 0, 0]  # board axes relative to the base frame, as designed (robot.py). CHECK: rhw hw imu
+  int_gpio: null          # "<gpiochip>:<line>" that H_INTN is wired to. Required on hardware; not chosen yet
+joints:  # sign = servo shaft direction . joint axis as designed in robot.py; CHECK on the robot
+  L_hip_yaw: {id: 1, sign: 1, offset: 0.0}
+  L_hip_roll: {id: 2, sign: 1, offset: 0.0}
+  L_hip_pitch: {id: 3, sign: 1, offset: 0.0}
+  L_knee: {id: 4, sign: 1, offset: 0.0}
+  L_ankle_pitch: {id: 5, sign: 1, offset: 0.0}
+  L_ankle_roll: {id: 6, sign: 1, offset: 0.0}
+  L_shoulder_pitch: {id: 7, sign: 1, offset: 0.0}
+  L_shoulder_roll: {id: 8, sign: 1, offset: 0.0}
+  L_elbow: {id: 9, sign: 1, offset: 0.0}
+  R_hip_yaw: {id: 10, sign: 1, offset: 0.0}
+  R_hip_roll: {id: 11, sign: 1, offset: 0.0}
+  R_hip_pitch: {id: 12, sign: 1, offset: 0.0}
+  R_knee: {id: 13, sign: 1, offset: 0.0}
+  R_ankle_pitch: {id: 14, sign: 1, offset: 0.0}
+  R_ankle_roll: {id: 15, sign: 1, offset: 0.0}
+  R_shoulder_pitch: {id: 16, sign: 1, offset: 0.0}
+  R_shoulder_roll: {id: 17, sign: 1, offset: 0.0}
+  R_elbow: {id: 18, sign: 1, offset: 0.0}
