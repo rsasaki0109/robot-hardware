@@ -29,7 +29,9 @@
 
 ## Phase 2: 学習と sim2real
 
-- [ ] MuJoCo Playground / MJX で RL 歩行の学習環境を作る（ドメインランダム化の範囲は同定結果から決める）
+- [x] RL 歩行の学習環境（`rhw.rl`、CPU・numpy のみ）: 開ループトロットへの残差ポリシーと、ARS による学習。
+  ドメインランダム化の範囲はカタログから決まる（未同定なら広く、`catalog/sysid` に実機同定があれば狭く）
+- [ ] 同じタスクを MuJoCo Playground / MJX に移植し、GPU で PPO 学習する（MJCF は MJX 互換）
 - [ ] ポリシーを Raspberry Pi 5 で推論する。sim と実機で同じ関節 API を使うランタイム
 - [ ] ros2_control のハードウェアプラグイン
 - [ ] mujoco_wasm によるブラウザ内シミュレーション（viewer の拡張）

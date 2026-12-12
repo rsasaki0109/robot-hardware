@@ -52,6 +52,7 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
 | tests | `pytest -q` (`-m "not slow"` skips CAD/sim) |
 | lint/format | `ruff check . && ruff format .` |
 | browser viewer | `make serve` → http://localhost:8000 |
+| RL baseline (CPU, ~1.5 min) | `rhw rl train q1 --iters 80 --directions 24`, `rhw rl eval q1 build/q1/rl/policy.json` |
 | hardware rehearsal (no hardware) | `rhw sysid demo`, `rhw hw scan q1 --emulate` |
 
 ## Map
@@ -62,6 +63,8 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
 - `src/rhw/export/` holds the URDF, MJCF, BOM, viewer JSON, ROS 2 package, Isaac Lab config and electrical diagram exporters.
 - `src/rhw/checks.py` holds the design rules: printability, B-rep interference sweep, power budget, BOM, torque, and sim.
 - `src/rhw/sim.py` runs the MuJoCo stand and walk tests. `src/rhw/control/` has the analytic leg IK and an open-loop trot.
+- `src/rhw/rl/` holds the locomotion RL environment (a residual on the open-loop trot, with domain randomization
+  derived from the catalog/sysid) and an ARS trainer for linear policies. Policies are sim-only and UNVERIFIED.
 - `src/rhw/drivers/feetech.py` is the servo bus protocol, with safety clamps (unverified on hardware).
   `drivers/emulator.py` is a byte-level bus emulator backed by MuJoCo, with hidden "true" parameters.
 - `src/rhw/hw.py` holds the bring-up tools (scan, calibrate, bench logging). `src/rhw/sysid.py` identifies the

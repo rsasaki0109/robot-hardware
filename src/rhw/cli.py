@@ -258,6 +258,60 @@ def cmd_sysid_demo(a) -> int:
     return 0
 
 
+def _rl_factory(a):
+    from functools import partial
+
+    from .rl.env import make_env
+
+    return partial(make_env, a.robot, a.variant, a.out)
+
+
+def cmd_rl_train(a) -> int:
+    import dataclasses
+
+    from .rl.ars import ARSConfig, evaluate, save_policy, train
+
+    factory = _rl_factory(a)
+    env = factory()  # builds the robot if needed
+    print(f"randomization: {env.rand.source}")
+    cfg = ARSConfig(
+        iterations=a.iters,
+        directions=a.directions,
+        top=max(1, a.directions // 2),
+        seed=a.seed,
+        workers=a.workers,
+    )
+    pol, hist = train(factory, cfg)
+    base = evaluate(factory, type(pol).zeros(env.obs_dim, env.act_dim), workers=a.workers)
+    ev = evaluate(factory, pol, workers=a.workers)
+    out = Path(a.output or Path(a.out) / env.robot.name / "rl" / "policy.json")
+    save_policy(
+        out, pol, env, {"ars": dataclasses.asdict(cfg), "eval": ev, "baseline_eval": base, "history": hist}
+    )
+    _print_eval(base, ev)
+    print(f"-> {out}")
+    return 0
+
+
+def _print_eval(base, ev):
+    print(f"{'':18s}{'open-loop trot':>16s}{'policy':>10s}")
+    for k in ("mean_vx", "vx_tracking_rmse", "fall_rate", "return_mean"):
+        print(f"{k:18s}{base[k]:16.3f}{ev[k]:10.3f}")
+
+
+def cmd_rl_eval(a) -> int:
+    from .rl.ars import LinearPolicy, evaluate
+
+    factory = _rl_factory(a)
+    env = factory()
+    pol, _ = LinearPolicy.from_json(Path(a.policy).read_text())
+    kw = dict(episodes=a.episodes, command_vx=a.vx, workers=a.workers)
+    _print_eval(
+        evaluate(factory, LinearPolicy.zeros(env.obs_dim, env.act_dim), **kw), evaluate(factory, pol, **kw)
+    )
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="rhw", description="robot-hardware toolkit")
     p.add_argument("--out", default=str(REPO_ROOT / "build"))
@@ -338,6 +392,24 @@ def main(argv=None) -> int:
     f = si.add_parser("demo", help="end-to-end rehearsal on the emulator (no hardware)")
     f.add_argument("--seed", type=int, default=1)
     f.set_defaults(fn=cmd_sysid_demo)
+    rl = sub.add_parser(
+        "rl", help="locomotion RL in simulation (residual on the open-loop trot)"
+    ).add_subparsers(dest="rlcmd", required=True)
+    for nm, fn in (("train", cmd_rl_train), ("eval", cmd_rl_eval)):
+        f = rl.add_parser(nm)
+        f.add_argument("robot")
+        f.add_argument("--variant")
+        f.add_argument("--workers", type=int, default=0)
+        if nm == "train":
+            f.add_argument("--iters", type=int, default=60)
+            f.add_argument("--directions", type=int, default=16)
+            f.add_argument("--seed", type=int, default=0)
+            f.add_argument("-o", "--output")
+        else:
+            f.add_argument("policy")
+            f.add_argument("--episodes", type=int, default=16)
+            f.add_argument("--vx", type=float, default=0.15)
+        f.set_defaults(fn=fn)
     a = p.parse_args(argv)
     return a.fn(a)
 
