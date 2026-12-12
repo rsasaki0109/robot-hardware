@@ -5,11 +5,11 @@ The policy outputs a *residual* on top of the open-loop trot (``rhw.control.gait
 the baseline gait, so training starts from something that already walks and the baseline is the
 reference every policy is compared against.
 
-Observations use only signals the real robot has: IMU (gravity direction, gyro), joint positions and
-velocities from the servo bus, the last action, the gait phase and the velocity command.
+Observations use only signals the real robot has (``rhw.rl.obs``): IMU (gravity direction, gyro), joint
+positions quantized to encoder ticks and finite-difference velocities, the last action, the gait phase and the velocity command.
 
 Domain randomization ranges come from the catalog: actuator gains/damping/armature/friction and the
-command delay are randomized widely (+-30 %, 0-20 ms) while the actuator model is a guess, and narrowly
+command delay are randomized over ``rhw.sysid.PRIOR_UNCERTAINTY`` (the same ranges as the emulator's hidden truth) while the actuator model is a guess, and narrowly
 once ``catalog/sysid`` holds a hardware identification. This ties RL to the sim2real loop.
 
 The API follows Gymnasium (reset -> (obs, info), step -> (obs, reward, terminated, truncated, info)) without
@@ -19,6 +19,7 @@ training; that port is not done yet.
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -28,19 +29,21 @@ import numpy as np
 from ..control.gait import TrotGait
 from ..control.leg3 import legs_from_robot
 from ..model import Robot
+from ..sysid import PRIOR_UNCERTAINTY
+from .obs import observation, quantize
 
 
 @dataclass
 class Randomization:
-    kp: tuple[float, float] = (0.7, 1.3)  # multiplicative
-    damping: tuple[float, float] = (0.7, 1.3)
-    armature: tuple[float, float] = (0.7, 1.3)
-    frictionloss: tuple[float, float] = (0.5, 1.5)
-    delay_s: tuple[float, float] = (0.0, 0.02)
+    kp: tuple[float, float] = PRIOR_UNCERTAINTY["kp"]  # multiplicative
+    damping: tuple[float, float] = PRIOR_UNCERTAINTY["damping"]
+    armature: tuple[float, float] = PRIOR_UNCERTAINTY["armature"]
+    frictionloss: tuple[float, float] = PRIOR_UNCERTAINTY["frictionloss"]
+    delay_s: tuple[float, float] = PRIOR_UNCERTAINTY["delay"]
     foot_friction: tuple[float, float] = (0.5, 1.1)
     base_mass: tuple[float, float] = (0.9, 1.15)
     obs_noise: float = 0.02
-    source: str = "catalog guess"
+    source: str = "catalog guess (rhw.sysid.PRIOR_UNCERTAINTY)"
 
 
 def randomization_for(robot: Robot, catalog) -> Randomization:
@@ -64,16 +67,19 @@ def randomization_for(robot: Robot, catalog) -> Randomization:
 @dataclass
 class EnvConfig:
     control_dt: float = 0.02
-    episode_s: float = 6.0
+    episode_s: float = 10.0
     action_scale: float = 0.25  # rad per unit action, residual on the trot targets
     command_vx: tuple[float, float] = (0.05, 0.25)
     period: float = 0.4
     step_height: float = 0.02
     randomize: bool = True
+    torque_limit: float | None = None  # fraction of stall torque; None = hardware.yaml safety.torque_limit
+    max_goal_step: float | None = None  # rad per command, driver rate clamp; None = hardware.yaml
     weights: dict = field(
         default_factory=lambda: {
             "track_vx": 1.0,
             "track_lat": 0.3,
+            "heading": 0.3,
             "alive": 0.2,
             "tilt": -1.0,
             "torque": -0.002,
@@ -121,6 +127,16 @@ class LocomotionEnv:
             "friction": m.geom_friction[:, 0].copy(),
             "mass": float(m.body_mass[self.base_body]),
         }
+        # the servos run with the torque-limit register the runtime writes (hardware.yaml): train with it
+        tl = self.cfg.torque_limit
+        if tl is None:
+            tl = robot.meta.get("hardware", {}).get("safety", {}).get("torque_limit", 1.0)
+        self.torque_limit = float(tl)
+        ms = self.cfg.max_goal_step
+        if ms is None:
+            ms = robot.meta.get("hardware", {}).get("safety", {}).get("max_goal_step", np.inf)
+        self.max_goal_step = float(ms)
+        m.actuator_forcerange[:] *= self.torque_limit
         self.obs_dim = 3 + 3 + 1 + 3 * m.nu + 2
         # lower bound for observation normalisation: signals that are ~constant under the baseline (e.g. the
         # last action, which is 0) must not be amplified into a feedback loop once the policy acts
@@ -141,7 +157,10 @@ class LocomotionEnv:
         self.cmd = float(self.rng.uniform(lo, hi)) if command_vx is None else float(command_vx)
         self.t = 0.0
         self.last_action = np.zeros(self.act_dim)
-        self.prev_ctrl = self.d.ctrl.copy()
+        self.last_target = self.d.ctrl.copy()
+        self.pending: deque = deque()
+        self.substep = 0
+        self.q_prev = None
         self.x0 = self.d.qpos[:2].copy()
         return self._obs(), {"command_vx": self.cmd, "delay_s": self.delay_sub * self.m.opt.timestep}
 
@@ -150,23 +169,29 @@ class LocomotionEnv:
         base = self.gait.joint_targets(self.t, self.cmd)
         target = np.array([base[n] for n in self.act_names]) + self.cfg.action_scale * a
         target = np.clip(target, self.ctrl_lo, self.ctrl_hi)
+        # same clamp as FeetechBus.safe_targets: the runtime cannot send larger steps either
+        target = np.clip(target, self.last_target - self.max_goal_step, self.last_target + self.max_goal_step)
+        self.last_target = target
         tau2 = 0.0
-        for k in range(self.substeps):
-            self.d.ctrl[:] = self.prev_ctrl if k < self.delay_sub else target
+        self.pending.append((self.substep + self.delay_sub, target))
+        for _ in range(self.substeps):
+            while self.pending and self.pending[0][0] <= self.substep:
+                self.d.ctrl[:] = self.pending.popleft()[1]
             mujoco.mj_step(self.m, self.d)
+            self.substep += 1
             tau2 += float(np.sum(self.d.actuator_force**2))
-        self.prev_ctrl = target
         self.t += self.cfg.control_dt
         obs = self._obs()
         g = self._gravity_body()
-        v_world = self.d.qvel[:3]
+        # the command is "walk straight along the start heading (world x)": velocities in the world frame,
+        # so turning away is penalised (heading-frame velocity let early policies drift in yaw)
+        vx, vy = float(self.d.qvel[0]), float(self.d.qvel[1])
         yaw = self._yaw()
-        vx = np.cos(yaw) * v_world[0] + np.sin(yaw) * v_world[1]
-        vy = -np.sin(yaw) * v_world[0] + np.cos(yaw) * v_world[1]
         w = self.cfg.weights
         terms = {
             "track_vx": np.exp(-((vx - self.cmd) ** 2) / 0.01),
             "track_lat": np.exp(-(vy**2 + 0.1 * self.d.qvel[5] ** 2) / 0.01),
+            "heading": np.exp(-(yaw**2) / 0.02),
             "alive": 1.0,
             "tilt": float(g[0] ** 2 + g[1] ** 2),
             "torque": tau2 / self.substeps,
@@ -178,7 +203,13 @@ class LocomotionEnv:
         if fallen:
             reward += w["fall"]
         truncated = self.t >= self.cfg.episode_s - 1e-9
-        return obs, reward, bool(fallen), bool(truncated and not fallen), {"vx": vx, "fallen": fallen}
+        return (
+            obs,
+            reward,
+            bool(fallen),
+            bool(truncated and not fallen),
+            {"vx": vx, "fallen": fallen, "y": float(self.d.qpos[1] - self.x0[1])},
+        )
 
     # ------------------------------------------------------------------------------------ helpers
     def _randomize(self):
@@ -199,7 +230,7 @@ class LocomotionEnv:
         m.dof_frictionloss[self.act_dof] = n["frictionloss"][self.act_dof] * u["frictionloss"]
         m.geom_friction[self.foot_geoms, 0] = n["friction"][self.foot_geoms] * u["foot_friction"]
         m.body_mass[self.base_body] = n["mass"] * u["base_mass"]
-        self.delay_sub = min(self.substeps, int(round(delay / m.opt.timestep)))
+        self.delay_sub = int(round(delay / m.opt.timestep))
         self.params = {**u, "delay_s": self.delay_sub * m.opt.timestep}
 
     def _gravity_body(self) -> np.ndarray:
@@ -212,21 +243,12 @@ class LocomotionEnv:
 
     def _obs(self) -> np.ndarray:
         d = self.d
-        R = d.xmat[self.base_body].reshape(3, 3)
-        gyro = R.T @ d.qvel[3:6]
-        q = d.qpos[self.act_qpos] - self.q_nom
-        dq = d.qvel[self.act_dof] * 0.1
-        ph = 2 * np.pi * (self.t / self.cfg.period)
-        o = np.concatenate(
-            [
-                self._gravity_body(),
-                gyro * 0.25,
-                [self.cmd * 4],
-                q,
-                dq,
-                self.last_action,
-                [np.sin(ph), np.cos(ph)],
-            ]
+        gyro = d.qvel[3:6].copy()  # freejoint angular velocity is already in the body frame (= IMU gyro)
+        q = quantize(d.qpos[self.act_qpos])
+        dq = (q - self.q_prev) / self.cfg.control_dt if self.q_prev is not None else np.zeros_like(q)
+        self.q_prev = q
+        o = observation(
+            self._gravity_body(), gyro, self.cmd, q, dq, self.last_action, self.t, self.cfg.period, self.q_nom
         )
         if self.cfg.randomize and self.rand.obs_noise:
             o[:-2] += self.rng.normal(0, self.rand.obs_noise, o.size - 2)

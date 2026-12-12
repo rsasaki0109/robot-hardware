@@ -40,14 +40,14 @@ def test_zero_action_is_the_open_loop_trot(out_root):
     env = make_env("q1", out_root=out_root, cfg=EnvConfig(randomize=False))
     r = rollout(env, LinearPolicy.zeros(env.obs_dim, env.act_dim), seed=0, command_vx=0.15)
     assert not r["fallen"] and r["steps"] == round(env.cfg.episode_s / env.cfg.control_dt)
-    assert r["mean_vx"] > 0.0  # the open-loop trot is slow (~0.02-0.06 m/s at 0.15): that is why RL
+    assert r["mean_vx"] > 0.0
 
 
 def test_randomization_narrows_after_hardware_identification():
     cat = load_catalog()
     robot = load_robot("q1", None, None, cat)
     wide = randomization_for(robot, cat)
-    assert wide.source == "catalog guess"
+    assert wide.source.startswith("catalog guess")
     act = robot.joints[0].actuator
     item = cat[act]
     patched = dataclasses.replace(

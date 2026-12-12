@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from .drivers import feetech as ft
-from .sysid import Log, ServoParams
+from .sysid import PRIOR_UNCERTAINTY, Log, ServoParams
 
 
 class WallClock:
@@ -42,11 +42,12 @@ def hidden_truth(robot, seed: int = 0) -> tuple[ServoParams, dict[str, float]]:
     from .catalog import load_catalog
 
     it = load_catalog()[a]
+    u = PRIOR_UNCERTAINTY
     p = ServoParams(
-        kp=it.get("sim.kp") * rng.uniform(0.7, 1.4),
-        damping=it.get("sim.damping") * rng.uniform(0.6, 1.6),
-        armature=it.get("sim.armature") * rng.uniform(0.6, 1.6),
-        frictionloss=it.get("sim.frictionloss") * rng.uniform(0.5, 2.0),
+        kp=it.get("sim.kp") * rng.uniform(*u["kp"]),
+        damping=it.get("sim.damping") * rng.uniform(*u["damping"]),
+        armature=it.get("sim.armature") * rng.uniform(*u["armature"]),
+        frictionloss=it.get("sim.frictionloss") * rng.uniform(*u["frictionloss"]),
         delay=float(rng.choice([0.01, 0.02, 0.03])),
     )
     offsets = {j.name: float(rng.uniform(-0.15, 0.15)) for j in robot.joints}

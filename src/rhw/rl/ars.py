@@ -68,6 +68,7 @@ def rollout(env: LocomotionEnv, policy: LinearPolicy, seed: int, command_vx: flo
     total, n, s1, s2 = 0.0, 0, np.zeros_like(obs), np.zeros_like(obs)
     vxs = []
     fallen = False
+    inf = {"y": 0.0}
     while True:
         s1 += obs
         s2 += obs * obs
@@ -86,6 +87,7 @@ def rollout(env: LocomotionEnv, policy: LinearPolicy, seed: int, command_vx: flo
         "fallen": fallen,
         "mean_vx": float(np.mean(vxs[len(vxs) // 3 :])) if vxs else 0.0,
         "command_vx": info["command_vx"],
+        "drift_y": inf["y"],
     }
 
 
@@ -220,6 +222,7 @@ def evaluate(
         "fall_rate": float(np.mean([x["fallen"] for x in res])),
         "mean_vx": float(vx.mean()),
         "vx_tracking_rmse": float(np.sqrt(np.mean((vx - command_vx) ** 2))),
+        "lateral_drift_rms_m": float(np.sqrt(np.mean([x["drift_y"] ** 2 for x in res]))),
     }
 
 
@@ -231,8 +234,8 @@ def save_policy(path: Path, policy: LinearPolicy, env: LocomotionEnv, meta: dict
         "q_nominal": env.q_nom.tolist(),
         "env": asdict(env.cfg),
         "randomization": asdict(env.rand),
-        "observation": "gravity_body(3), gyro*0.25(3), cmd_vx*4(1), q-q_nominal(n), dq*0.1(n), last_action(n), "
-        "sin/cos gait phase(2)",
+        "observation": "rhw.rl.obs.observation: gravity_body(3), gyro*0.25(3), cmd_vx*4(1), q-q_nominal(n) "
+        "(tick-quantized), dq*0.1(n) (finite difference), last_action(n), sin/cos gait phase(2)",
         "action": "residual rad = action_scale * clip(a,-1,1), added to rhw.control.gait.TrotGait targets",
         "status": "UNVERIFIED: trained in simulation only",
         **meta,

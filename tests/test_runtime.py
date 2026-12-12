@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Policy runtime on the byte-level bus emulator: bring-up sequence, safety stop, parity with the gait."""
+
+import json
+
+import numpy as np
+import pytest
+
+from rhw.cli import main
+from rhw.control.gait import TrotGait
+from rhw.control.leg3 import legs_from_robot
+from rhw.runtime import PolicyController, rehearse_once, run
+
+pytestmark = pytest.mark.slow
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory):
+    from rhw.rl.env import make_env
+
+    root = tmp_path_factory.mktemp("rt")
+    env = make_env("q1", out_root=root)
+    spec = {
+        "robot": "q1",
+        "actuators": env.act_names,
+        "q_nominal": env.q_nom.tolist(),
+        "env": {"control_dt": 0.02, "period": 0.4, "step_height": 0.02, "action_scale": 0.25},
+        "M": np.zeros((env.act_dim, env.obs_dim)).tolist(),
+        "mu": np.zeros(env.obs_dim).tolist(),
+        "sd": np.ones(env.obs_dim).tolist(),
+    }
+    return root / "q1", env.robot, json.dumps(spec)
+
+
+def test_zero_policy_reproduces_the_trot(built):
+    _, robot, text = built
+    ctrl = PolicyController(robot, text, 0.15)
+    gait = TrotGait(legs_from_robot(robot), robot.poses["stand"], period=0.4, step_height=0.02)
+    q = dict(robot.poses["stand"])
+    for k in range(5):
+        tgt = ctrl(q, np.array([0, 0, -1.0]), np.zeros(3))
+        ref = gait.joint_targets(k * 0.02, 0.15)
+        for n in ref:
+            lo, hi = robot.joint(n).lower, robot.joint(n).upper
+            assert tgt[n] == pytest.approx(min(max(ref[n], lo), hi))
+
+
+def test_policy_for_other_joints_is_refused(built):
+    _, robot, text = built
+    d = json.loads(text)
+    d["actuators"] = d["actuators"][:-1] + ["elbow"]
+    with pytest.raises(ValueError):
+        PolicyController(robot, json.dumps(d), 0.1)
+
+
+def test_emulated_bringup_calibrates_and_walks(built):
+    """Hidden mounting offsets (+-0.15 rad) are removed by the jig calibration; then the gait walks."""
+    build_dir, robot, text = built
+    out = rehearse_once(robot, build_dir, text, seed=1, command_vx=0.15, duration=3.0)
+    assert out["stopped"] == "completed" and out["steps"] == 150
+    assert out["distance_x_m"] > 0.05
+
+
+def test_tilt_stop_disables_torque(built):
+    from rhw.drivers.emulator import EmulatedImu
+    from rhw.hw import open_session
+
+    build_dir, robot, text = built
+    sess = open_session(robot, build_dir, emulate=True, seed=0, keyframe="stand")
+    imu = EmulatedImu(sess.plant, robot.root)
+    ctrl = PolicyController(robot, text, 0.15)
+    res = run(sess.bus, imu, sess.clock, ctrl, robot.poses["stand"], 2.0, 0.6, ramp_s=0.2, max_tilt_deg=0.5)
+    assert res.stopped.startswith("tilt") and "torque disabled" in res.stopped
+    assert not any(sess.plant.torque_on.values())
+
+
+def test_cli_refuses_real_hardware(built, tmp_path):
+    p = tmp_path / "p.json"
+    p.write_text(built[2])
+    with pytest.raises(SystemExit, match="i-understand"):
+        main(["run", "q1", str(p)])
+    with pytest.raises(SystemExit, match="IMU driver"):
+        main(["run", "q1", str(p), "--i-understand-this-moves-hardware"])

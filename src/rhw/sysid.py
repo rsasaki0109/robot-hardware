@@ -30,6 +30,18 @@ PARAM_NAMES = ("kp", "damping", "armature", "frictionloss")
 BOUNDS = {"kp": (1.0, 200.0), "damping": (1e-4, 2.0), "armature": (1e-5, 0.1), "frictionloss": (1e-5, 0.5)}
 
 
+# How wrong the catalog's servo model may be before hardware identification (multiplicative ranges, and the
+# command delay in seconds). Single source for the emulator's hidden truth and for RL domain randomization,
+# so the emulator only ever tests robustness inside the uncertainty the policy was trained for.
+PRIOR_UNCERTAINTY = {
+    "kp": (0.7, 1.4),
+    "damping": (0.6, 1.6),
+    "armature": (0.6, 1.6),
+    "frictionloss": (0.5, 2.0),
+    "delay": (0.0, 0.03),
+}
+
+
 @dataclass
 class ServoParams:
     kp: float

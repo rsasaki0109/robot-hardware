@@ -258,6 +258,40 @@ def cmd_sysid_demo(a) -> int:
     return 0
 
 
+def cmd_run(a) -> int:
+    """Run a trained policy through the real driver stack (emulated bus by default)."""
+    from .runtime import rehearse
+
+    if not a.emulate:
+        if not a.ack:
+            raise SystemExit(f"this moves real hardware. Read SAFETY.md, then add {HW_ACK}")
+        raise SystemExit(
+            "real hardware is not supported yet: there is no IMU driver (BNO085). Use --emulate. "
+            "See docs/roadmap.md (Phase 2)."
+        )
+    from .robots import load_robot
+
+    robot = load_robot(a.robot)
+    build_dir = Path(a.out) / robot.name
+    if not (build_dir / "scene.xml").exists():
+        raise SystemExit(f"run `rhw build {a.robot}` first (emulator needs {build_dir}/scene.xml)")
+    text = Path(a.policy).read_text()
+    seeds = list(range(a.seed, a.seed + a.seeds))
+    out = rehearse(
+        robot,
+        build_dir,
+        text,
+        seeds,
+        a.vx,
+        a.duration,
+        a.torque_limit,
+        not a.skip_calibration,
+        baseline=a.baseline,
+    )
+    print(json.dumps(out if len(seeds) > 1 else out["runs"][0], indent=1))
+    return 0 if out["policy"]["completed"] == len(seeds) else 1
+
+
 def _rl_factory(a):
     from functools import partial
 
@@ -295,7 +329,7 @@ def cmd_rl_train(a) -> int:
 
 def _print_eval(base, ev):
     print(f"{'':18s}{'open-loop trot':>16s}{'policy':>10s}")
-    for k in ("mean_vx", "vx_tracking_rmse", "fall_rate", "return_mean"):
+    for k in ("mean_vx", "vx_tracking_rmse", "lateral_drift_rms_m", "fall_rate", "return_mean"):
         print(f"{k:18s}{base[k]:16.3f}{ev[k]:10.3f}")
 
 
@@ -392,6 +426,20 @@ def main(argv=None) -> int:
     f = si.add_parser("demo", help="end-to-end rehearsal on the emulator (no hardware)")
     f.add_argument("--seed", type=int, default=1)
     f.set_defaults(fn=cmd_sysid_demo)
+    r = sub.add_parser("run", help="run a trained policy through the driver stack (emulated bus)")
+    r.add_argument("robot")
+    r.add_argument("policy")
+    r.add_argument("--emulate", action="store_true", help="use the MuJoCo-backed bus emulator")
+    r.add_argument("--port")
+    r.add_argument("--seed", type=int, default=0, help="emulator hidden-truth seed (first)")
+    r.add_argument("--seeds", type=int, default=1, help="number of emulated robots (seed, seed+1, ...)")
+    r.add_argument("--baseline", action="store_true", help="also run the open-loop trot (policy = 0)")
+    r.add_argument("--vx", type=float, default=0.15)
+    r.add_argument("--duration", type=float, default=10.0)
+    r.add_argument("--torque-limit", type=float, help="fraction of stall torque (default: hardware.yaml)")
+    r.add_argument("--skip-calibration", action="store_true")
+    r.add_argument(HW_ACK, dest="ack", action="store_true")
+    r.set_defaults(fn=cmd_run)
     rl = sub.add_parser(
         "rl", help="locomotion RL in simulation (residual on the open-loop trot)"
     ).add_subparsers(dest="rlcmd", required=True)

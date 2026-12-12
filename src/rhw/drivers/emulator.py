@@ -69,6 +69,14 @@ class EmulatedPlant:
             self.d.ctrl[self.act[sid]] = self.d.qpos[self.qadr[sid]]
         self._apply_torque_state()
 
+    def reset(self, keyframe: str) -> None:
+        """Put the emulated robot somewhere else (e.g. from the jig onto the floor). Hidden truth is kept."""
+        mujoco.mj_resetDataKeyframe(self.m, self.d, self.m.key(keyframe).id)
+        mujoco.mj_forward(self.m, self.d)
+        for sid, a in self.act.items():
+            self.d.ctrl[a] = self.d.qpos[self.qadr[sid]]
+            self.goal_hist[sid].clear()
+
     @property
     def time(self) -> float:
         return float(self.d.time)
@@ -105,6 +113,33 @@ class EmulatedPlant:
                 while hist and hist[0][0] <= self.d.time - self.delay:
                     self.d.ctrl[self.act[sid]] = hist.popleft()[1]
             mujoco.mj_step(self.m, self.d)
+
+
+class EmulatedImu:
+    """IMU of the emulated robot: gravity direction and angular rate in the base frame, with noise."""
+
+    def __init__(
+        self,
+        plant: EmulatedPlant,
+        body: str = "base",
+        gyro_noise: float = 0.02,
+        gravity_noise: float = 0.01,
+        seed: int = 0,
+    ):
+        self.plant, self.bid = plant, plant.m.body(body).id
+        self.gyro_noise, self.gravity_noise = gyro_noise, gravity_noise
+        self.rng = np.random.default_rng(seed + 7)
+
+    def read(self) -> tuple[np.ndarray, np.ndarray]:
+        d = self.plant.d
+        R = d.xmat[self.bid].reshape(3, 3)
+        g = R.T @ np.array([0.0, 0.0, -1.0]) + self.rng.normal(0, self.gravity_noise, 3)
+        w = d.qvel[3:6] + self.rng.normal(0, self.gyro_noise, 3)  # freejoint: body-frame rate
+        return g / np.linalg.norm(g), w
+
+    def base_position(self) -> np.ndarray:
+        """Ground truth for reports only (a real robot does not have it)."""
+        return self.plant.d.xpos[self.bid].copy()
 
 
 class EmulatedPort:

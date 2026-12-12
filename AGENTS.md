@@ -53,6 +53,7 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
 | lint/format | `ruff check . && ruff format .` |
 | browser viewer | `make serve` → http://localhost:8000 |
 | RL baseline (CPU, ~1.5 min) | `rhw rl train q1 --iters 80 --directions 24`, `rhw rl eval q1 build/q1/rl/policy.json` |
+| policy rehearsal on 10 emulated robots | `rhw run q1 build/q1/rl/policy.json --emulate --seeds 10 --baseline` |
 | hardware rehearsal (no hardware) | `rhw sysid demo`, `rhw hw scan q1 --emulate` |
 
 ## Map
@@ -65,6 +66,8 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
 - `src/rhw/sim.py` runs the MuJoCo stand and walk tests. `src/rhw/control/` has the analytic leg IK and an open-loop trot.
 - `src/rhw/rl/` holds the locomotion RL environment (a residual on the open-loop trot, with domain randomization
   derived from the catalog/sysid) and an ARS trainer for linear policies. Policies are sim-only and UNVERIFIED.
+- `src/rhw/runtime.py` runs a policy on the servo bus (jig calibration, ramp, 50 Hz loop, tilt stop). It runs on
+  the emulator only: there is no IMU driver yet, and the CLI refuses real hardware.
 - `src/rhw/drivers/feetech.py` is the servo bus protocol, with safety clamps (unverified on hardware).
   `drivers/emulator.py` is a byte-level bus emulator backed by MuJoCo, with hidden "true" parameters.
 - `src/rhw/hw.py` holds the bring-up tools (scan, calibrate, bench logging). `src/rhw/sysid.py` identifies the
