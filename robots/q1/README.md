@@ -50,11 +50,11 @@ print tolerance and clearances (params `calib.*`). It is an UNVERIFIED estimate.
 ## Walking policy
 
 `policies/ppo_walk.json` is a PPO policy (MLP, numpy inference). It is a residual on the open-loop trot and
-observes the IMU's relative heading (yaw drift is randomized as an assumed ±2°/min). On 10 emulated robots
+observes the IMU's relative heading. Training randomizes the IMU errors (yaw drift ±2°/min, tilt error up to 3.5°). On 10 emulated robots
 (hidden servo parameters, delay, mounting offsets, torque limit 0.6), read through the real BNO08x driver on a
 byte-level IMU emulator (hidden mount and tilt error, heading drift, gyro noise, latency), it passed the gate
 recorded in the file. The gate runs the same guided bring-up as hardware (jig, floor, stand-up from a folded
-pose, walk): 10/10 completed, speed-tracking RMSE 0.010 (trot 0.072), sideways drift 0.09 m RMS
+pose, walk): 10/10 completed, speed-tracking RMSE 0.016 (trot 0.072), sideways drift 0.10 m RMS
 (trot 0.42 m; 8/10 completed). Simulation and emulation only, UNVERIFIED. If you change
 `params.yaml`, the report shows `policy.ppo_walk` as warn: retrain, then re-run the gate.
 
