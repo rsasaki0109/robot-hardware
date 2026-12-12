@@ -247,7 +247,7 @@ async function setupSim(base) {
   const cfg = (simState.cfg = await r.json());
   const ctrl = $("sim-ctrl");
   ctrl.innerHTML = "";
-  ctrl.add(new Option("open-loop trot", ""));
+  ctrl.add(new Option(cfg.ramp_s > 0 ? "open-loop gait" : "open-loop trot", ""));
   for (const p of cfg.policies) {
     const note = p.current_design ? (p.gate_pass ? "gate PASS" : "gate not passed") : "trained on a DIFFERENT design";
     ctrl.add(new Option(`${p.name} (${note})`, p.name));
