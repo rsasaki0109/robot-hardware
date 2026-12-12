@@ -249,7 +249,7 @@ def check_torque(
             CheckResult(
                 "act.walk_saturation",
                 "warn" if sat else "pass",
-                f"open-loop trot: {len(sat)} joints touched the stall-torque limit (transients)",
+                f"open-loop gait: {len(sat)} joints touched the stall-torque limit (transients)",
                 value=len(sat),
                 details={"joints": sat},
             )
@@ -410,7 +410,7 @@ def check_sim(stand: dict, walk: dict | None) -> list[CheckResult]:
             CheckResult(
                 "sim.walk",
                 "pass" if ok else "fail",
-                f"open-loop trot vx={walk['command_vx']}: moved {walk['distance_x']:.2f} m in "
+                f"open-loop gait vx={walk['command_vx']}: moved {walk['distance_x']:.2f} m in "
                 f"{walk['duration']} s, max tilt {walk['max_tilt_deg']:.1f} deg",
                 value=walk["distance_x"],
                 details={"fallen": walk["fallen"]},

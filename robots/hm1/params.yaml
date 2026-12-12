@@ -13,8 +13,9 @@ bracket_t: 4.0            # printed plate thickness (horn plates, servo cups)
 cup_open: 0.4             # fraction of the servo height left free on the horn side of every cup
 swing_gap: 3.0            # mm between a cup and the parent servo it swings past (sweep checks verify)
 trunk:
-  hip_y: 40.0             # |y| of the hip-yaw shafts; the yaw servo cases point inward
-  half_width: 58.0        # shoulder-pitch horn faces sit flush with the trunk sides
+  hip_y: 46.0             # |y| of the hip-yaw shafts; the yaw servo cases point inward. Sets how far one
+                          # leg can adduct before its ankle hits the other (walking sway needs ~0.1 rad)
+  half_width: 62.0        # shoulder-pitch horn faces sit flush with the trunk sides
   half_depth: 30.0
   height: 150.0           # pelvis bottom (yaw horn plane, z = 0) to the top of the trunk
   wall: 2.4
@@ -28,7 +29,7 @@ arm:
   forearm_length: 70.0
 limits:                   # rad; left side, the right side is mirrored where the motion mirrors
   hip_yaw: [-0.35, 0.35]    # +-0.35: the toe/heel corners clear the other sole (interference sweep)
-  hip_roll: [-0.05, 0.45]   # + = leg outward (left). Single-leg adduction is limited by the other leg (sweep);
+  hip_roll: [-0.1, 0.45]    # + = leg outward (left). Single-leg adduction is limited by the other leg (sweep);
                             # lateral sway tilts both legs the same way and keeps the feet apart
   hip_pitch: [-1.4, 0.5]    # - = leg forward
   knee: [0.0, 2.0]          # + = flexion
@@ -45,3 +46,11 @@ stand:                    # nominal standing pose: slight crouch, soles flat (hi
 printer:
   bed: [220.0, 220.0, 220.0]   # conservative: fits Prusa MK4 / Bambu A1 / Ender-3 class
   min_wall: 1.2
+gait:                     # open-loop walking pattern (rhw.control.biped), the baseline for RL. Simulation only
+  step_period: 0.30       # s per step
+  double_support: 0.1     # fraction of a step
+  step_height: 0.02       # m
+  zmp_y_ratio: 0.85       # lateral ZMP inboard of the foot centre (less sway falls when the foot lifts)
+  body_drop: 0.01         # m, walk slightly lower than the stand pose
+  vx_max: 0.15            # m/s
+  samples: 30             # table rows per period = period / control_dt (50 Hz)

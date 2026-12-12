@@ -1,6 +1,6 @@
 # HM1: 18-DoF small humanoid
 
-> **Status: UNVERIFIED (L1 Sim, standing only).** Not printed or assembled, and it does not walk yet.
+> **Status: UNVERIFIED (L1 Sim).** Not printed or assembled. It stands and walks only in simulation.
 > Manufacturability and safety are not guaranteed. See [SAFETY.md](../../SAFETY.md).
 
 ![HM1 in the browser viewer](../../docs/images/hm1-viewer.png)
@@ -38,7 +38,9 @@ Lateral sway tilts both legs the same way, so it is not affected by this limit.
 
 ## Known gaps
 
-- **No walking yet.** There is no gait or RL policy. Next: a ZMP or RL walking controller, then the emulator gate.
+- **Walking is simulation only.** The open-loop gait (`rhw.control.biped`, `gait:` in params.yaml) walks in MuJoCo
+  with the nominal model but falls often once the actuator model is randomized: it has no feedback. The RL residual
+  policy is there to fix that and must pass the emulator gate before any hardware run.
 - The arms are simple (3 DoF, no hand). The trunk layout (Pi, battery, adapter, buck) is a placement study:
   the cable routing and the cover fastening are not designed.
 - The 15 A fuse, the 1300 mAh battery and the 0.2 duty load estimate are copied from Q1. Measure before trusting

@@ -518,7 +518,19 @@ def build(params: dict, cat: Catalog) -> Robot:
             "title": params["title"],
             "status": params["status"],
             "foot_radius": 0.0,
-            "biped": True,
+            "fall_height": 0.15,  # m, base height (stand ~0.29)
+            "walk_test_vx": 0.1,
+            "eval_vx": 0.1,  # RL validation and the emulator gate (the gait is tabulated up to gait.vx_max)
+            "biped": {
+                "legs": {
+                    side: [
+                        f"{side}_{n}"
+                        for n in ("hip_yaw", "hip_roll", "hip_pitch", "knee", "ankle_pitch", "ankle_roll")
+                    ]
+                    for side in SIDES
+                },
+                "feet": {side: f"{side}_foot" for side in SIDES},
+            },
             "height_mm": round(g.zt - g.z_ground, 1),
         },
     )

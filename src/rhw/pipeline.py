@@ -85,8 +85,8 @@ def run(
                 results += C.check_torque(res, stand)
         else:
             stand = stand_test(model, robot)
-            if robot.meta.get("legs"):
-                walk = walk_test(model, robot, vx=0.15)
+            if robot.meta.get("legs") or robot.meta.get("biped"):
+                walk = walk_test(model, robot, vx=float(robot.meta.get("walk_test_vx", 0.15)))
             results += C.check_sim(stand, walk)
             results += C.check_torque(res, stand, walk)
 

@@ -176,6 +176,7 @@ def train(factory, cfg: PPOConfig, log=print, vec=None):
         return torch.as_tensor(np.clip((o - stats.mean) / stats.sd, -5, 5), dtype=torch.float32)
 
     best, best_score, history = None, -np.inf, []
+    eval_vx = float(probe.robot.meta.get("eval_vx", 0.15))
     val_seeds_base = 10_000
 
     def validate(tag):
@@ -188,7 +189,7 @@ def train(factory, cfg: PPOConfig, log=print, vec=None):
             got = np.stack([pol(x) for x in o])
             assert np.allclose(got, ref, atol=1e-4), f"export mismatch {np.abs(got - ref).max()}"
         ev = evaluate(
-            factory, pol, episodes=cfg.eval_episodes, command_vx=0.15, seed=val_seeds_base, workers=workers
+            factory, pol, episodes=cfg.eval_episodes, command_vx=eval_vx, seed=val_seeds_base, workers=workers
         )
         score = ev["return_mean"]
         log(

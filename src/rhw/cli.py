@@ -331,6 +331,8 @@ def cmd_run(a) -> int:
     from .robots import load_robot
 
     robot = load_robot(a.robot)
+    if a.vx is None:
+        a.vx = float(robot.meta.get("eval_vx", 0.15))
     build_dir = Path(a.out) / robot.name
     if not (build_dir / "scene.xml").exists():
         raise SystemExit(f"run `rhw build {a.robot}` first (emulator needs {build_dir}/scene.xml)")
@@ -406,6 +408,8 @@ def _run_hardware(a) -> int:
     from .runtime import write_log
 
     robot = load_robot(a.robot)
+    if a.vx is None:
+        a.vx = float(robot.meta.get("eval_vx", 0.15))
     hw = robot.meta["hardware"]
     text = Path(a.policy).read_text()
     if "calib" not in robot.poses or not robot.fixtures:
@@ -441,11 +445,14 @@ def _run_hardware(a) -> int:
 
 
 def _rl_factory(a):
+    import dataclasses
     from functools import partial
 
     from .rl.env import EnvConfig, make_env
 
     cfg = EnvConfig(terrain_m=getattr(a, "terrain", 0.0), push_dv=getattr(a, "push", 0.0))
+    if getattr(a, "action_scale", None) is not None:
+        cfg = dataclasses.replace(cfg, action_scale=a.action_scale)
     return partial(make_env, a.robot, a.variant, a.out, cfg)
 
 
@@ -462,7 +469,7 @@ def cmd_rl_train(a) -> int:
         from .rl.ppo import PPOConfig
         from .rl.ppo import train as train_ppo
 
-        cfg = PPOConfig(total_steps=a.steps, seed=a.seed, workers=a.workers)
+        cfg = PPOConfig(total_steps=a.steps, seed=a.seed, workers=a.workers, init_log_std=a.init_log_std)
         vec = None
         if a.backend == "warp":  # batched MuJoCo Warp simulation (GPU); validation stays on the reference env
             from .catalog import load_catalog
@@ -483,8 +490,9 @@ def cmd_rl_train(a) -> int:
             workers=a.workers,
         )
         pol, hist = train_ars(factory, cfg)
-    base = evaluate(factory, LinearPolicy.zeros(env.obs_dim, env.act_dim), workers=a.workers)
-    ev = evaluate(factory, pol, workers=a.workers)
+    evx = float(env.robot.meta.get("eval_vx", 0.15))
+    base = evaluate(factory, LinearPolicy.zeros(env.obs_dim, env.act_dim), command_vx=evx, workers=a.workers)
+    ev = evaluate(factory, pol, command_vx=evx, workers=a.workers)
     out = Path(a.output or Path(a.out) / env.robot.name / "rl" / "policy.json")
     meta = {a.algo: dataclasses.asdict(cfg), "eval": ev, "baseline_eval": base}
     if a.algo == "ppo":
@@ -511,6 +519,8 @@ def cmd_rl_eval(a) -> int:
 
     factory = _rl_factory(a)
     env = factory()
+    if a.vx is None:
+        a.vx = float(env.robot.meta.get("eval_vx", 0.15))
     pol, _ = load_policy(Path(a.policy).read_text())
     kw = dict(episodes=a.episodes, command_vx=a.vx, workers=a.workers)
     _print_eval(
@@ -622,7 +632,7 @@ def main(argv=None) -> int:
     r.add_argument(
         "--no-stress", action="store_true", help="skip the stress runs (the gate then fails: stress_tested)"
     )
-    r.add_argument("--vx", type=float, default=0.15)
+    r.add_argument("--vx", type=float, help="commanded speed (default: the robot's meta.eval_vx, else 0.15)")
     r.add_argument("--duration", type=float, default=10.0)
     r.add_argument("--torque-limit", type=float, help="fraction of stall torque (default: hardware.yaml)")
     r.add_argument(
@@ -655,11 +665,17 @@ def main(argv=None) -> int:
             f.add_argument("--device", default="cuda:0", help="--backend warp: warp device (cuda:0, cpu)")
             f.add_argument("--terrain", type=float, default=0.0, help="rough floor relief (m), rhw.terrain")
             f.add_argument("--push", type=float, default=0.0, help="push velocity kicks (m/s), rhw.terrain")
+            f.add_argument(
+                "--action-scale", type=float, help="rad per unit action (residual); default EnvConfig (0.25)"
+            )
+            f.add_argument(
+                "--init-log-std", type=float, default=-1.0, help="PPO: initial exploration log std"
+            )
             f.add_argument("-o", "--output")
         else:
             f.add_argument("policy")
             f.add_argument("--episodes", type=int, default=16)
-            f.add_argument("--vx", type=float, default=0.15)
+            f.add_argument("--vx", type=float, help="default: the robot's meta.eval_vx, else 0.15")
         f.set_defaults(fn=fn)
     a = p.parse_args(argv)
     return a.fn(a)

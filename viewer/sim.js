@@ -146,7 +146,25 @@ export class WebSim {
   step() {
     const { mj, m, d, cfg } = this;
     const n = cfg.joints.length;
-    const base = cfg.trot[this.iv][this.k % cfg.trot[this.iv].length];
+    const kk = this.k % cfg.trot[this.iv].length;
+    let base = cfg.trot[this.iv][kk];
+    if (cfg.ramp_s > 0) {
+      // bipeds (rhw.control.biped.BipedGait.joint_targets): the speed rises over 2 ramp_s (rows interpolated
+      // between the tabulated speeds) and the pattern fades in from the stand pose over ramp_s
+      const clamp01 = (x) => Math.min(Math.max(x, 0), 1);
+      let r = clamp01(this.t / cfg.ramp_s);
+      r = r * r * (3 - 2 * r);
+      const g = cfg.vx_grid;
+      const v = Math.min(Math.max(this.cmd * clamp01(this.t / (2 * cfg.ramp_s)), g[0]), g[g.length - 1]);
+      let i = 0;
+      while (i < g.length - 2 && v > g[i + 1]) i++;
+      const h = g.length > 1 ? (v - g[i]) / (g[i + 1] - g[i]) : 0;
+      const r0 = cfg.trot[i][kk], r1 = cfg.trot[Math.min(i + 1, g.length - 1)][kk];
+      base = r0.map((q0, j) => {
+        const q = (1 - h) * q0 + h * r1[j];
+        return cfg.q_nominal[j] + r * (q - cfg.q_nominal[j]);
+      });
+    }
     const res = new Array(n).fill(0);
     let a = this.lastAction;
     if (this.policy) {

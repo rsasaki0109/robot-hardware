@@ -21,8 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ..control.gait import TrotGait
-from ..control.leg3 import legs_from_robot
+from ..control.gait import make_gait
 from ..rl.env import EnvConfig
 from ..rl.policy import design_digest
 
@@ -31,22 +30,36 @@ VX_GRID = tuple(round(0.025 * i, 3) for i in range(13))  # 0 .. 0.30 m/s
 
 def websim_json(robot, out: Path) -> dict | None:
     """Write ``websim.json`` (and ``policies/*.json``) into ``out``; None for robots without a walking gait."""
-    if robot.meta.get("fixed_base") or "legs" not in robot.meta or "stand" not in robot.poses:
+    biped = bool(robot.meta.get("biped"))
+    if robot.meta.get("fixed_base") or not ("legs" in robot.meta or biped) or "stand" not in robot.poses:
         return None
     from ..robots import ROBOTS_DIR
 
     cfg = EnvConfig()
     safety = robot.meta.get("hardware", {}).get("safety", {})
-    gait = TrotGait(
-        legs_from_robot(robot), robot.poses["stand"], period=cfg.period, step_height=cfg.step_height
-    )
-    joints = [n for leg in legs_from_robot(robot).values() for n in leg.joints]
-    n_steps = int(round(cfg.period / cfg.control_dt))
+    model = None
+    if biped:
+        import mujoco
+
+        model = mujoco.MjModel.from_xml_path(str(out / "scene.xml"))
+    gait = make_gait(robot, model, period=cfg.period, step_height=cfg.step_height)
+    period, ramp_s = cfg.period, 0.0
+    vx_grid = list(VX_GRID)
+    if biped:  # the tabulated LIPM walk: its own period, speeds and fade-in from the stand pose
+        period, ramp_s = gait.period, gait.params.ramp_s
+        vx_grid = [round(float(v), 6) for v in gait.vx_grid]
+        joints = list(gait.joints)
+    else:
+        joints = [n for leg in robot.meta["legs"].values() for n in leg["joints"]]
+    n_steps = int(round(period / cfg.control_dt))
     trot = []
-    for vx in VX_GRID:
+    for vx in vx_grid:
         rows = []
         for k in range(n_steps):
-            q = gait.joint_targets(k * cfg.control_dt, vx)
+            if biped:  # the periodic part; the browser applies the fade-in itself (ramp_s)
+                q = dict(zip(joints, gait._table_q(k * cfg.control_dt, vx)))
+            else:
+                q = gait.joint_targets(k * cfg.control_dt, vx)
             rows.append([round(float(q[n]), 6) for n in joints])
         trot.append(rows)
 
@@ -78,15 +91,16 @@ def websim_json(robot, out: Path) -> dict | None:
         "joints": joints,
         "q_nominal": [float(robot.poses["stand"][n]) for n in joints],
         "control_dt": cfg.control_dt,
-        "period": cfg.period,
+        "period": period,
+        "ramp_s": ramp_s,
         "settle_s": cfg.settle_s,
         "action_scale": cfg.action_scale,
         "torque_limit": float(safety.get("torque_limit", 1.0)),
         "max_goal_step": float(safety.get("max_goal_step", 1e9)),
         "tick": 2 * np.pi / 4096,
         "fall_tilt_deg": 45.0,
-        "fall_height_m": 0.04,
-        "vx_grid": list(VX_GRID),
+        "fall_height_m": float(robot.meta.get("fall_height", 0.04)),
+        "vx_grid": vx_grid,
         "trot": trot,  # [vx][k][joint] rad at t = k * control_dt
         "policies": policies,
     }

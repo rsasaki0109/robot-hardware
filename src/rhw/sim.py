@@ -12,9 +12,13 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-from .control.gait import TrotGait
-from .control.leg3 import legs_from_robot
+from .control.gait import make_gait
 from .model import Robot
+
+
+def fall_height(robot: Robot) -> float:
+    """Base height (m) below which the robot counts as fallen (``meta.fall_height``; 0.04 for Q1-sized robots)."""
+    return float(robot.meta.get("fall_height", 0.04))
 
 
 def load_scene(build_dir: Path | str) -> mujoco.MjModel:
@@ -73,7 +77,7 @@ def walk_test(
 ) -> dict:
     d = mujoco.MjData(m)
     mujoco.mj_resetDataKeyframe(m, d, m.key("stand").id)
-    gait = TrotGait(legs_from_robot(robot), robot.poses["stand"], period=period, step_height=step_height)
+    gait = make_gait(robot, m, period=period, step_height=step_height)
     act_idx = {m.actuator(i).name: i for i in range(m.nu)}
     substeps = max(1, int(round(control_dt / m.opt.timestep)))
     x0 = d.qpos[:3].copy()
@@ -99,7 +103,7 @@ def walk_test(
         "mean_vx": float(disp[0] / duration),
         "max_tilt_deg": tilt,
         "min_base_z": min_z,
-        "fallen": bool(tilt > 45 or min_z < 0.04),
+        "fallen": bool(tilt > 45 or min_z < fall_height(robot)),
         "joint_torque_max": {m.actuator(i).name: float(max_tau[i]) for i in range(m.nu)},
     }
 

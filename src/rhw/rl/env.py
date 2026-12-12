@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Velocity-tracking locomotion environment on the generated MJCF (MuJoCo, numpy only).
 
-The policy outputs a *residual* on top of the open-loop trot (``rhw.control.gait``): action 0 is exactly
+The policy outputs a *residual* on top of the open-loop gait (``rhw.control.gait.make_gait``: the trot for
+quadrupeds, the tabulated LIPM walk of ``rhw.control.biped`` for bipeds): action 0 is exactly
 the baseline gait, so training starts from something that already walks and the baseline is the
 reference every policy is compared against.
 
@@ -19,6 +20,7 @@ Disturbances (``terrain_m``, ``push_dv``; ``rhw.terrain``) are off by default.
 
 from __future__ import annotations
 
+import dataclasses
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,8 +28,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-from ..control.gait import TrotGait
-from ..control.leg3 import legs_from_robot
+from ..control.gait import make_gait
 from ..model import Robot
 from ..sysid import PRIOR_UNCERTAINTY
 from ..terrain import Pushes, floor_height, rough_floor
@@ -132,12 +133,16 @@ class LocomotionEnv:
         self.ctrl_lo, self.ctrl_hi = m.actuator_ctrlrange[:, 0].copy(), m.actuator_ctrlrange[:, 1].copy()
         self.key = m.key("stand").id
         self.q_nom = np.array([robot.poses["stand"][n] for n in self.act_names])
-        self.gait = TrotGait(
-            legs_from_robot(robot),
-            robot.poses["stand"],
-            period=self.cfg.period,
-            step_height=self.cfg.step_height,
-        )
+        self.gait = make_gait(robot, m, period=self.cfg.period, step_height=self.cfg.step_height)
+        if robot.meta.get("biped"):  # the tabulated gait fixes the period and the speed range
+            p = self.gait.params
+            self.cfg = dataclasses.replace(
+                self.cfg,
+                period=p.period,
+                step_height=p.step_height,
+                command_vx=(min(self.cfg.command_vx[0], p.vx_max), min(self.cfg.command_vx[1], p.vx_max)),
+            )
+        self.fall_height = float(robot.meta.get("fall_height", 0.04))
         self.substeps = max(1, int(round(self.cfg.control_dt / m.opt.timestep)))
         self.base_body = m.body("base").id
         self.foot_geoms = [i for i in range(m.ngeom) if m.geom(i).name.endswith("_foot")]
@@ -237,7 +242,7 @@ class LocomotionEnv:
         }
         reward = float(sum(w[k] * v for k, v in terms.items()) * self.cfg.control_dt)
         self.last_action = a
-        fallen = _tilt(g) > 45 or self.d.qpos[2] - floor_height(self.m, *self.d.qpos[:2]) < 0.04
+        fallen = _tilt(g) > 45 or self.d.qpos[2] - floor_height(self.m, *self.d.qpos[:2]) < self.fall_height
         if fallen:
             reward += w["fall"]
         truncated = self.t >= self.cfg.episode_s - 1e-9

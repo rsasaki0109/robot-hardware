@@ -21,8 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .control.gait import TrotGait
-from .control.leg3 import legs_from_robot
+from .control.gait import make_gait
 from .model import Robot
 from .rl.obs import observation, wrap
 from .rl.policy import LinearPolicy, design_digest, load_policy
@@ -44,9 +43,8 @@ class PolicyController:
         self.dt, self.period, self.scale = env["control_dt"], env["period"], env["action_scale"]
         self.lo = np.array([robot.joint(n).lower for n in self.names])
         self.hi = np.array([robot.joint(n).upper for n in self.names])
-        self.gait = TrotGait(
-            legs_from_robot(robot), robot.poses["stand"], period=self.period, step_height=env["step_height"]
-        )
+        # bipeds: the gait table stored in the policy (the runtime has no MuJoCo)
+        self.gait = make_gait(robot, spec=self.spec, period=self.period, step_height=env["step_height"])
         self.observe_heading = bool(env.get("observe_heading", False))
         self.heading0: float | None = None
         self.cmd = float(command_vx)

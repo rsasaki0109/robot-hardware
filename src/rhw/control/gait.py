@@ -52,3 +52,18 @@ class TrotGait:
             leg = self.legs[name]
             q.update(dict(zip(leg.joints, leg.ik(p))))
         return q
+
+
+def make_gait(robot, model=None, spec: dict | None = None, period: float = 0.4, step_height: float = 0.02):
+    """The open-loop baseline gait of a robot: ``TrotGait`` for quadrupeds (``meta.legs``), the tabulated
+    ``rhw.control.biped.BipedGait`` for bipeds (``meta.biped``; from ``spec["gait"]`` of a policy if given,
+    else tabulated on the MuJoCo ``model``). All have ``joint_targets(t, vx)`` and ``period``."""
+    if robot.meta.get("biped"):
+        from .biped import BipedGait
+
+        if spec is not None and spec.get("gait"):
+            return BipedGait(robot, spec=spec["gait"])
+        return BipedGait(robot, model)
+    from .leg3 import legs_from_robot
+
+    return TrotGait(legs_from_robot(robot), robot.poses["stand"], period=period, step_height=step_height)

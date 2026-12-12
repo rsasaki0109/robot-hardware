@@ -54,6 +54,10 @@ class WarpVecEnv:
         device: str = "cpu",
         seed: int = 0,
     ):
+        if robot.meta.get("biped"):
+            raise NotImplementedError(
+                "the Warp backend supports quadrupeds (tabulated trot) only; use --backend cpu"
+            )
         import mujoco_warp as mjw
         import torch
         import warp as wp

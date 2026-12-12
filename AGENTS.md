@@ -69,7 +69,7 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
   `viewer/sim.js` is the JavaScript port of the controller (keep it in step with `rl/env.py`, `rl/obs.py`, `rl/policy.py`:
   `tests/test_websim.py` compares them).
 - `src/rhw/checks.py` holds the design rules: printability, B-rep interference sweep, power budget, BOM, torque, and sim.
-- `src/rhw/sim.py` runs the MuJoCo stand and walk tests. `src/rhw/control/` has the analytic leg IK and an open-loop trot.
+- `src/rhw/sim.py` runs the MuJoCo stand and walk tests. `src/rhw/control/` has the analytic leg IK, an open-loop trot and the biped walking pattern.
 - `src/rhw/rl/` holds the locomotion RL environment (a residual on the open-loop trot, with domain randomization
   derived from the catalog/sysid), an ARS trainer (linear) and a PPO trainer (MLP, PyTorch for training only).
   `rl/warp_env.py` is the same task batched on MuJoCo Warp (GPU backend; keep it in step with `rl/env.py`,
@@ -92,8 +92,10 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
   `tooling` in the BOM.
 - `src/rhw/export/assembly.py` writes the assembly guide and SVG part drawings.
 - `robots/bench1/` is the 1-DoF actuator test stand (a fixed-base robot: `meta.fixed_base`, `hold` pose).
-- `robots/hm1/` is an 18-DoF humanoid (standing only, no gait yet). Its servos sit in derived cups (`HM1Geometry`);
-  joint limits come from the interference sweep.
+- `robots/hm1/` is an 18-DoF humanoid. Its servos sit in derived cups (`HM1Geometry`); joint limits come from the
+  interference sweep. Its baseline gait is `rhw.control.biped` (periodic LIPM + whole-body IK on the MuJoCo model,
+  tabulated per speed; `params.yaml: gait`). `rhw.control.gait.make_gait` picks the trot or the biped gait; a biped
+  policy stores the gait table (`spec["gait"]`) so the runtime needs no MuJoCo.
 - `robots/q1/` is the first robot. `robot.py` may define `checks(res)` for robot-specific rules.
 - `catalog/` holds purchased parts and materials. `docs/` holds research, architecture, ADRs and the roadmap.
 

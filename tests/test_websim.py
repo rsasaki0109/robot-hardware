@@ -69,10 +69,10 @@ const mj = await loadMujoco();
 const files = await loadSceneFiles(async p => readFileSync(B + p, 'utf8'), async p => new Uint8Array(readFileSync(B + p)));
 const cfg = JSON.parse(readFileSync(B + 'websim.json'));
 const out = {{}};
-for (const pol of [null, 'policies/ppo_walk.json']) {{
+for (const pol of {policies}) {{
   const model = loadModel(mj, files);
   const sim = new WebSim(mj, model, cfg, pol ? JSON.parse(readFileSync(B + pol)) : null);
-  sim.reset(0.15);
+  sim.reset({vx});
   for (let i = 0; i < {steps}; i++) sim.step();
   out[pol || 'trot'] = Array.from(sim.d.qpos);
   sim.delete(); model.delete();
@@ -97,6 +97,8 @@ def test_browser_sim_matches_python_env(q1_build, tmp_path):
             sim=(REPO_ROOT / "viewer" / "sim.js").as_posix(),
             build=q1_build.as_posix(),
             steps=steps,
+            policies="[null, 'policies/ppo_walk.json']",
+            vx=0.15,
         )
     )
     js = json.loads(subprocess.run(["node", str(script)], capture_output=True, text=True, check=True).stdout)
@@ -116,3 +118,65 @@ def test_browser_sim_matches_python_env(q1_build, tmp_path):
         for _ in range(steps):
             obs, *_ = env.step(pol(obs) if pol else np.zeros(env.act_dim))
         np.testing.assert_allclose(js[key], env.d.qpos, atol=1e-5, err_msg=key)
+
+
+@pytest.fixture(scope="module")
+def hm1_build(tmp_path_factory):
+    from rhw.pipeline import run
+
+    out = tmp_path_factory.mktemp("build_hm1")
+    run("hm1", out_root=out, step=False, sim=False, interference=False, ros2=False)
+    return out / "hm1"
+
+
+def test_biped_table_is_the_python_gait(hm1_build):
+    import mujoco
+
+    from rhw.catalog import load_catalog
+    from rhw.control.gait import make_gait
+    from rhw.robots import load_robot
+
+    robot = load_robot("hm1", None, None, load_catalog())
+    cfg = json.loads((hm1_build / "websim.json").read_text())
+    gait = make_gait(robot, mujoco.MjModel.from_xml_path(str(hm1_build / "scene.xml")))
+    assert cfg["period"] == gait.period and cfg["ramp_s"] == gait.params.ramp_s > 0
+    assert cfg["vx_grid"] == gait.vx_grid.tolist()
+    assert len(cfg["trot"][0]) == round(gait.period / cfg["control_dt"])
+    for iv, vx in enumerate(cfg["vx_grid"]):
+        for k in range(len(cfg["trot"][iv])):
+            q = gait.joint_targets(10 * gait.period + k * cfg["control_dt"], vx)  # after the start-up
+            assert np.allclose(cfg["trot"][iv][k], [q[n] for n in cfg["joints"]], atol=1e-6)
+    assert cfg["fall_height_m"] == robot.meta["fall_height"]
+
+
+@pytest.mark.skipif(
+    not (os.environ.get("MUJOCO_WASM_DIR") and shutil.which("node")),
+    reason="needs node and MUJOCO_WASM_DIR (unpacked @mujoco/mujoco)",
+)
+def test_browser_sim_matches_python_env_biped(hm1_build, tmp_path):
+    """The biped start-up (fade-in, speed ramp interpolated between tabulated speeds) is the same in JS."""
+    from rhw.catalog import load_catalog
+    from rhw.rl.env import EnvConfig, LocomotionEnv
+    from rhw.robots import load_robot
+
+    steps = 25
+    script = tmp_path / "parity.mjs"
+    script.write_text(
+        NODE_SCRIPT.format(
+            pkg=Path(os.environ["MUJOCO_WASM_DIR"]).resolve().as_posix(),
+            sim=(REPO_ROOT / "viewer" / "sim.js").as_posix(),
+            build=hm1_build.as_posix(),
+            steps=steps,
+            policies="[null]",
+            vx=0.1,
+        )
+    )
+    js = json.loads(subprocess.run(["node", str(script)], capture_output=True, text=True, check=True).stdout)
+    cat = load_catalog()
+    env = LocomotionEnv(
+        hm1_build / "scene.xml", load_robot("hm1", None, None, cat), cat, EnvConfig(randomize=False)
+    )
+    env.reset(seed=0, command_vx=0.1)
+    for _ in range(steps):
+        env.step(np.zeros(env.act_dim))
+    np.testing.assert_allclose(js["trot"], env.d.qpos, atol=1e-5)

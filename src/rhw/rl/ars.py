@@ -205,10 +205,13 @@ def save_policy(path: Path, policy: Policy, env: LocomotionEnv, meta: dict) -> N
         "randomization": asdict(env.rand),
         "observation": "rhw.rl.obs.observation: gravity_body(3), gyro*0.25(3), cmd_vx*4(1), q-q_nominal(n) "
         "(tick-quantized), dq*0.1(n) (finite difference), last_action(n), sin/cos gait phase(2)",
-        "action": "residual rad = action_scale * clip(a,-1,1), added to rhw.control.gait.TrotGait targets",
+        "action": "residual rad = action_scale * clip(a,-1,1), added to the targets of rhw.control.gait.make_gait "
+        "(the trot, or for bipeds the tabulated gait in 'gait')",
         "status": "UNVERIFIED: trained in simulation only",
         "design_digest": design_digest(env.robot),
         "variant": env.robot.meta.get("variant"),
         **meta,
     }
+    if hasattr(env.gait, "to_spec"):
+        spec["gait"] = env.gait.to_spec()
     path.write_text(policy.to_json(spec))
