@@ -1,0 +1,290 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Guided bring-up: the operator-confirmed sequence that takes a robot from "torque off" to walking a policy.
+
+One sequence for real hardware and for the emulator. Only the operator differs:
+    ConsoleOperator   a person types "yes" after doing each physical step (real hardware)
+    EmulatedOperator  performs the physical steps on the emulated plant (rehearsal, CI, the policy gate)
+
+Steps, each refused unless its checks pass; any refusal or error leaves torque OFF:
+    0 preflight   policy passed the emulator gate for this design, speed and duration (hardware); servos answer;
+                  IMU reports
+    1 on_jig      robot seated on the calibration jig -> offsets from the jig must agree with hardware.yaml
+                  within 2x the jig's worst-case angle error (catches a slipped horn or a badly seated robot)
+    2 on_floor    robot on the floor, torque off -> upright-ish, still, joints inside their limits
+    3 stand       torque on at the hardware.yaml limit, ramp to the stand pose, hold -> joints track, upright
+    4 walk        policy loop, tilt stop
+    5 finish      back to stand, operator supports the robot, torque off
+
+Thresholds marked ASSUMPTION are engineering choices for a first run, not measured. STATUS: rehearsed on the
+emulator only. UNVERIFIED on hardware: the first real run needs a person, the jig and the kill switch.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Protocol
+
+import numpy as np
+
+from .drivers import feetech as ft
+from .runtime import PolicyController, RunResult, ramp, tilt_deg, walk
+
+FLOOR_MAX_TILT_DEG = 30.0  # ASSUMPTION: lying on its belly; more = on its side / upside down
+STILL_GYRO_RAD_S = 0.1  # ASSUMPTION: |mean rate| over MEASURE_S, "nobody is moving it"
+LIMIT_MARGIN_RAD = 0.1  # ASSUMPTION: a reading this far outside the joint range means a wrong offset
+STAND_MAX_TILT_DEG = 15.0  # ASSUMPTION
+STAND_MAX_JOINT_ERROR_RAD = 0.15  # ASSUMPTION, larger than the emulator's worst case (see tests)
+SETTLE_MAX_S = 5.0  # ASSUMPTION: not at rest by then = someone is holding or moving it
+MEASURE_S = 0.5
+STILL_JOINT_RAD = 0.02  # ASSUMPTION: ~13 encoder ticks in MEASURE_S
+RAMP_S = 2.0
+HOLD_S = 1.0
+
+
+class Operator(Protocol):
+    def say(self, msg: str) -> None: ...
+    def confirm(self, step: str, msg: str) -> bool: ...
+
+
+class ConsoleOperator:
+    """A person at the keyboard. Only the exact word "yes" continues."""
+
+    def say(self, msg: str) -> None:
+        print(msg, flush=True)
+
+    def confirm(self, step: str, msg: str) -> bool:
+        print(f"\n[{step}] {msg}", flush=True)
+        try:
+            return input('  type "yes" to continue, anything else stops: ').strip().lower() == "yes"
+        except EOFError:
+            return False
+
+
+@dataclass
+class EmulatedOperator:
+    """Does what the instructions say, on the emulated plant. ``decline`` refuses at that step;
+    ``misseat`` (joint -> rad) puts the robot on the jig with those joints off their seat."""
+
+    plant: object
+    decline: str | None = None
+    misseat: dict = field(default_factory=dict)
+    transcript: list = field(default_factory=list)
+
+    def say(self, msg: str) -> None:
+        self.transcript.append(msg)
+
+    def confirm(self, step: str, msg: str) -> bool:
+        self.transcript.append(f"[{step}] {msg}")
+        if step == self.decline:
+            self.transcript.append("  -> declined")
+            return False
+        if step == "on_jig":
+            self.plant.reset("calib")
+            for joint, d in self.misseat.items():
+                self.plant.d.qpos[self.plant.m.jnt_qposadr[self.plant.m.joint(joint).id]] += d
+        elif step == "on_floor":
+            self.plant.reset("stand")  # put down on its feet, limp: it folds onto its belly during the settle
+        self.transcript.append("  -> yes")
+        return True
+
+
+@dataclass
+class BringupResult:
+    stage: str = "preflight"
+    stopped: str = ""
+    checks: dict = field(default_factory=dict)
+    measured: dict = field(default_factory=dict)
+    walk: RunResult | None = None
+    offsets: dict = field(default_factory=dict)
+    x_walk: tuple | None = None  # ground truth at walk start / end (emulator only)
+
+    @property
+    def ok(self) -> bool:
+        return self.stopped == "completed"
+
+
+class _Stop(Exception):
+    pass
+
+
+def jig_tolerance(robot) -> float:
+    """Two seatings on the jig may differ by twice its worst-case angle error."""
+    fx = [f for f in robot.fixtures if "calib" in f.name]
+    if not fx:
+        raise ValueError(f"{robot.name} has no calibration fixture")
+    return 2.0 * fx[0].max_angle_error
+
+
+def check_gate(spec: dict, robot, command_vx: float, duration: float) -> dict:
+    """A policy may move hardware only within what passed the emulator gate."""
+    from .rl.policy import params_digest
+
+    g = spec.get("gate") or {}
+    checks = {
+        "gate_recorded_and_passed": bool(g.get("pass")),
+        "trained_on_current_design": spec.get("params_digest") == params_digest(robot.params),
+        "same_command_as_gate": g.get("command_vx") is not None and abs(command_vx - g["command_vx"]) < 1e-9,
+        "no_longer_than_gate": g.get("duration_s") is not None and duration <= g["duration_s"] + 1e-9,
+    }
+    return checks
+
+
+def guided_run(
+    robot,
+    policy_json: str,
+    bus: ft.FeetechBus,
+    imu,
+    clock,
+    operator: Operator,
+    command_vx: float,
+    duration: float,
+    torque_limit: float,
+    require_gate: bool = True,
+    ground_truth=None,
+) -> BringupResult:
+    res = BringupResult()
+    ctrl = PolicyController(robot, policy_json, command_vx)
+    stand = robot.poses["stand"]
+
+    def need(cond: bool, name: str, detail: str = "") -> None:
+        res.checks[name] = bool(cond)
+        if not cond:
+            raise _Stop(f"{res.stage}: {name} failed{': ' + detail if detail else ''}")
+
+    def ask(step: str, msg: str) -> None:
+        res.stage = step
+        if not operator.confirm(step, msg):
+            raise _Stop(f"{step}: operator stopped")
+        imu.drain()  # whatever queued up while the person was busy is old
+
+    def settle(wait_s: float, window_s: float) -> tuple[float, float]:
+        """Wait (e.g. while the robot folds down), then measure: max tilt and |mean gyro| over the window
+        (the mean: gyro noise is ~0.05 rad/s per sample, a single-sample maximum would trip on noise)."""
+        t0, gmax, ws = clock.now(), 0.0, []
+        while clock.now() - t0 < wait_s + window_s:
+            clock.sleep_until(clock.now() + ctrl.dt)
+            g, w = imu.read()
+            if clock.now() - t0 >= wait_s:
+                gmax = max(gmax, tilt_deg(g))
+                ws.append(w)
+        return gmax, float(np.linalg.norm(np.mean(ws, axis=0)))
+
+    bus.set_torque(False)  # the safe state, whatever the servos were doing before
+    try:
+        # 0 preflight: nothing moves
+        if require_gate:
+            for k, v in check_gate(ctrl.spec, robot, command_vx, duration).items():
+                need(v, k, "run the emulator gate (rhw run --emulate --seeds 10 --baseline --record)")
+        missing = [n for n, j in bus.joints.items() if not bus.ping(j.id)]
+        need(not missing, "servos_answer", f"no reply from {missing}")
+        imu.read()
+        res.checks["imu_reports"] = True
+
+        # 1 jig
+        ask(
+            "on_jig",
+            "Torque is OFF. Seat the robot on the calibration jig (pin in the belly slot, feet in the cups).",
+        )
+        from .hw import calibrate
+
+        new = calibrate(bus, robot.poses["calib"])
+        tol = jig_tolerance(robot)
+        dev = {n: new[n] - j.offset for n, j in bus.joints.items()}
+        bad = {n: round(float(np.degrees(d)), 1) for n, d in dev.items() if abs(d) > tol}
+        res.measured["jig_offset_change_deg"] = round(float(np.degrees(max(map(abs, dev.values())))), 2)
+        need(
+            not bad,
+            "jig_agrees_with_hardware_yaml",
+            f"deg {bad} > {np.degrees(tol):.1f}: robot not seated, a horn slipped, or hardware.yaml is not "
+            "calibrated yet (rhw hw calibrate <robot> --pose calib --write)",
+        )
+        bus.joints = {n: ft.JointMap(j.id, j.sign, new[n]) for n, j in bus.joints.items()}
+        res.offsets = {n: round(float(v), 5) for n, v in new.items()}
+
+        # 2 floor
+        ask(
+            "on_floor",
+            "Lift the robot off the jig and put it on the floor on its feet; it will fold down. Clear 2 m ahead. "
+            "Keep the battery switch within reach.",
+        )
+        t_floor = clock.now()
+        while True:  # it folds down after being put on the floor: wait until body and joints are at rest
+            qa = bus.read_positions()
+            tilt, rate = settle(0.0, MEASURE_S)
+            qb = bus.read_positions()
+            moving = max(abs(qb[n] - qa[n]) for n in qa)
+            if (
+                rate < STILL_GYRO_RAD_S and moving < STILL_JOINT_RAD
+            ) or clock.now() - t_floor >= SETTLE_MAX_S:
+                break
+        need(moving < STILL_JOINT_RAD, "floor_joints_at_rest", f"moved {moving:.3f} rad in {MEASURE_S} s")
+        res.measured.update(
+            floor_tilt_deg=round(tilt, 1),
+            floor_gyro_rad_s=round(rate, 3),
+            floor_settle_s=round(clock.now() - t_floor, 2),
+            floor_joint_motion_rad=round(moving, 4),
+        )
+        need(tilt < FLOOR_MAX_TILT_DEG, "floor_upright", f"tilt {tilt:.0f} deg")
+        need(rate < STILL_GYRO_RAD_S, "floor_still", f"{rate:.2f} rad/s")
+        q = bus.read_positions()
+        out = [
+            n
+            for n in q
+            if not (
+                robot.joint(n).lower - LIMIT_MARGIN_RAD <= q[n] <= robot.joint(n).upper + LIMIT_MARGIN_RAD
+            )
+        ]
+        need(not out, "joints_inside_limits", f"{out}")
+
+        # 3 stand
+        ask(
+            "stand",
+            f"Torque ON at {torque_limit:.0%} of stall; the robot stands up over {RAMP_S:.0f} s. Hands clear.",
+        )
+        bus.set_torque(True, torque_limit)
+        ramp(bus, imu, clock, stand, ctrl.dt, RAMP_S)
+        tilt, _ = settle(0.0, HOLD_S)
+        q = bus.read_positions()
+        err = max(abs(q[n] - stand[n]) for n in q)
+        res.measured.update(stand_joint_error_rad=round(err, 3), stand_tilt_deg=round(tilt, 1))
+        need(err < STAND_MAX_JOINT_ERROR_RAD, "stand_tracks", f"max joint error {err:.2f} rad")
+        need(tilt < STAND_MAX_TILT_DEG, "stand_upright", f"tilt {tilt:.0f} deg")
+
+        # 4 walk
+        ask("walk", f"Walk {duration:.0f} s at {command_vx:.2f} m/s. It stops itself above 45 deg of tilt.")
+        x0 = ground_truth() if ground_truth else None
+        dropped0 = imu.dropped
+        res.walk = walk(bus, imu, clock, ctrl, duration, ground_truth=ground_truth)
+        res.walk.imu_dropped = imu.dropped - dropped0
+        if ground_truth:
+            res.x_walk = (tuple(x0), tuple(ground_truth()))
+        if res.walk.stopped != "completed":
+            raise _Stop(f"walk: {res.walk.stopped}")
+
+        # 5 finish
+        ramp(bus, imu, clock, stand, ctrl.dt, 1.0)
+        res.stage = "finish"
+        operator.confirm("finish", "Hold the robot by the body: torque goes OFF now (whatever you answer).")
+        bus.set_torque(False)
+        res.stopped = "completed"
+    except _Stop as e:
+        bus.set_torque(False)
+        res.stopped = f"{e}: torque disabled"
+    except KeyboardInterrupt:
+        bus.set_torque(False)
+        res.stopped = f"{res.stage}: interrupted by the operator: torque disabled"
+    except Exception as e:  # bus or IMU error
+        bus.set_torque(False)
+        res.stopped = f"{res.stage}: error: {e}: torque disabled"
+    operator.say(f"bring-up ended at '{res.stage}': {res.stopped}")
+    return res
+
+
+def emulate_saved_calibration(sess, robot) -> None:
+    """Emulator stand-in for an earlier `rhw hw calibrate <robot> --pose calib --write`: the session's
+    hardware.yaml offsets become the jig calibration (in memory only)."""
+    from .hw import calibrate
+
+    sess.plant.reset("calib")
+    new = calibrate(sess.bus, robot.poses["calib"])
+    sess.bus.joints = {n: ft.JointMap(j.id, j.sign, new[n]) for n, j in sess.bus.joints.items()}

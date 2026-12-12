@@ -311,23 +311,47 @@ def cmd_sysid_demo(a) -> int:
 
 
 def cmd_run(a) -> int:
-    """Run a trained policy through the real driver stack (emulated bus by default)."""
+    """Run a trained policy through the real driver stack: guided bring-up on hardware, or the emulator."""
     from .runtime import rehearse
 
     if not a.emulate:
         if not a.ack:
             raise SystemExit(f"this moves real hardware. Read SAFETY.md, then add {HW_ACK}")
-        raise SystemExit(
-            "real hardware is not supported yet: the IMU driver exists (rhw hw imu) but the guided real "
-            "bring-up (jig calibration, floor placement, confirmations) is not written. Use --emulate. "
-            "See docs/roadmap.md (Phase 2)."
-        )
+        return _run_hardware(a)
     from .robots import load_robot
 
     robot = load_robot(a.robot)
     build_dir = Path(a.out) / robot.name
     if not (build_dir / "scene.xml").exists():
         raise SystemExit(f"run `rhw build {a.robot}` first (emulator needs {build_dir}/scene.xml)")
+    if a.guided:  # rehearse the operator dialogue, with the same gate requirements as hardware
+        from .bringup import EmulatedOperator
+        from .runtime import rehearse_once
+
+        class Printing(EmulatedOperator):
+            def say(self, msg):
+                print(msg)
+
+            def confirm(self, step, msg):
+                ok = super().confirm(step, msg)
+                print(f"\n[{step}] {msg}\n  (emulated operator: {'yes' if ok else 'no'})")
+                return ok
+
+        import functools
+
+        out = rehearse_once(
+            robot,
+            build_dir,
+            Path(a.policy).read_text(),
+            a.seed,
+            a.vx,
+            a.duration,
+            a.torque_limit,
+            require_gate=True,
+            operator=functools.partial(Printing, decline=a.decline),
+        )
+        print(json.dumps(out, indent=1))
+        return 0 if out["stopped"] == "completed" else 1
     text = Path(a.policy).read_text()
     seeds = list(range(a.seed, a.seed + a.seeds))
     out = rehearse(
@@ -338,7 +362,6 @@ def cmd_run(a) -> int:
         a.vx,
         a.duration,
         a.torque_limit,
-        not a.skip_calibration,
         baseline=a.baseline,
     )
     print(json.dumps(out if len(seeds) > 1 else out["runs"][0], indent=1))
@@ -360,6 +383,49 @@ def cmd_run(a) -> int:
         )
         return 0 if out["gate"]["pass"] else 1
     return 0 if out["policy"]["completed"] == len(seeds) else 1
+
+
+def _run_hardware(a) -> int:
+    """Guided bring-up on the real robot. A person confirms every physical step; see rhw.bringup."""
+    from .bringup import ConsoleOperator, guided_run
+    from .drivers import bno08x as bno
+    from .hw import open_session
+    from .robots import load_robot
+    from .runtime import write_log
+
+    robot = load_robot(a.robot)
+    hw = robot.meta["hardware"]
+    text = Path(a.policy).read_text()
+    if "calib" not in robot.poses or not robot.fixtures:
+        raise SystemExit(f"{robot.name} has no calibration pose/jig: the guided bring-up needs one")
+    # file-only checks first: nothing is opened if the policy or the configuration is not ready
+    from .bringup import check_gate
+
+    failed = [k for k, v in check_gate(json.loads(text), robot, a.vx, a.duration).items() if not v]
+    if failed:
+        raise SystemExit(
+            f"refusing: {failed}. Only a policy that passed the emulator gate for this design, speed and "
+            "duration may move hardware: rhw run <robot> <policy> --emulate --seeds 10 --baseline --record"
+        )
+    cfg = bno.ImuConfig.from_hardware_yaml(hw)
+    if not cfg.int_gpio:
+        raise SystemExit(
+            "refusing: hardware.yaml imu.int_gpio is not set (BNO085 H_INTN line), see bringup.md"
+        )
+    sess = open_session(robot, Path(a.out) / robot.name, emulate=False, port=a.port)
+    imu = bno.open_real(cfg, sess.clock)
+    tl = a.torque_limit if a.torque_limit is not None else hw["safety"]["torque_limit"]
+    res = guided_run(robot, text, sess.bus, imu, sess.clock, ConsoleOperator(), a.vx, a.duration, tl)
+    import datetime
+
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    log = Path(a.out) / robot.name / "runs" / f"hardware_{stamp}.csv"
+    rows = res.walk.rows if res.walk else []
+    meta = {"source": "hardware", "stopped": res.stopped, "stage": res.stage, "checks": res.checks}
+    write_log(log, rows, {**meta, "offsets_used": res.offsets, "policy": a.policy})
+    print(json.dumps(meta, indent=1))
+    print(f"-> {log} (not written to the catalog or hardware.yaml)")
+    return 0 if res.ok else 1
 
 
 def _rl_factory(a):
@@ -525,7 +591,10 @@ def main(argv=None) -> int:
     r.add_argument("--vx", type=float, default=0.15)
     r.add_argument("--duration", type=float, default=10.0)
     r.add_argument("--torque-limit", type=float, help="fraction of stall torque (default: hardware.yaml)")
-    r.add_argument("--skip-calibration", action="store_true")
+    r.add_argument(
+        "--guided", action="store_true", help="with --emulate: show the operator steps (one robot)"
+    )
+    r.add_argument("--decline", help="with --guided: the emulated operator says no at this step")
     r.add_argument(HW_ACK, dest="ack", action="store_true")
     r.set_defaults(fn=cmd_run)
     rl = sub.add_parser(

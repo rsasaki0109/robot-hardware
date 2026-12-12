@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Guided bring-up (rhw.bringup) rehearsed on the emulators: every refusal leaves torque off."""
+
+import json
+
+import numpy as np
+import pytest
+
+from rhw.bringup import EmulatedOperator, check_gate, emulate_saved_calibration, guided_run, jig_tolerance
+from rhw.drivers import bno08x as bno
+from rhw.drivers.emulator import EmulatedBno08x
+from rhw.hw import open_session
+from rhw.rl.policy import LinearPolicy, params_digest
+
+pytestmark = pytest.mark.slow
+
+
+@pytest.fixture(scope="module")
+def setup(tmp_path_factory):
+    from rhw.rl.env import make_env
+
+    root = tmp_path_factory.mktemp("bu")
+    env = make_env("q1", out_root=root)
+    spec = {
+        "robot": "q1",
+        "actuators": env.act_names,
+        "q_nominal": env.q_nom.tolist(),
+        "env": {
+            "control_dt": 0.02,
+            "period": 0.4,
+            "step_height": 0.02,
+            "action_scale": 0.25,
+            "observe_heading": True,
+        },
+    }
+    zero = LinearPolicy.zeros(env.obs_dim, env.act_dim).to_json(spec)
+    return root / "q1", env.robot, zero
+
+
+def _session(setup, seed=0, saved_calibration=True):
+    build_dir, robot, _ = setup
+    sess = open_session(robot, build_dir, emulate=True, seed=seed, keyframe="calib")
+    if saved_calibration:
+        emulate_saved_calibration(sess, robot)
+    imu = bno.Bno08x(EmulatedBno08x(sess.plant, robot.root, seed=seed), sess.clock)
+    imu.start()
+    return sess, imu
+
+
+def _go(setup, sess, imu, op, require_gate=False, policy=None, duration=2.0):
+    _, robot, zero = setup
+    return guided_run(
+        robot, policy or zero, sess.bus, imu, sess.clock, op, 0.15, duration, 0.6, require_gate=require_gate
+    )
+
+
+def test_full_sequence_on_the_emulator(setup):
+    sess, imu = _session(setup)
+    op = EmulatedOperator(sess.plant)
+    res = _go(setup, sess, imu, op)
+    assert res.ok and res.stage == "finish" and res.walk.steps == 100
+    assert all(res.checks.values())
+    assert res.measured["stand_joint_error_rad"] < 0.05
+    assert not any(sess.plant.torque_on.values())  # limp at the end
+    steps = [t for t in op.transcript if t.startswith("[")]
+    assert [s.split("]")[0][1:] for s in steps] == ["on_jig", "on_floor", "stand", "walk", "finish"]
+
+
+def test_ungated_policy_never_moves(setup):
+    sess, imu = _session(setup)
+    op = EmulatedOperator(sess.plant)
+    res = _go(setup, sess, imu, op, require_gate=True)
+    assert res.stage == "preflight" and "gate_recorded_and_passed failed" in res.stopped
+    assert not op.transcript[:-1]  # the operator was never asked to do anything
+    assert not any(sess.plant.torque_on.values())
+
+
+def test_robot_not_seated_on_the_jig(setup):
+    sess, imu = _session(setup)
+    op = EmulatedOperator(sess.plant, misseat={"FL_knee": 0.2})
+    res = _go(setup, sess, imu, op)
+    assert (
+        res.stage == "on_jig" and "jig_agrees_with_hardware_yaml" in res.stopped and "FL_knee" in res.stopped
+    )
+    assert not any(sess.plant.torque_on.values())
+
+
+def test_uncalibrated_hardware_yaml_is_refused(setup):
+    sess, imu = _session(setup, saved_calibration=False)  # hidden mounting offsets up to 0.15 rad
+    res = _go(setup, sess, imu, EmulatedOperator(sess.plant))
+    assert res.stage == "on_jig" and "rhw hw calibrate" in res.stopped
+
+
+@pytest.mark.parametrize("step", ["on_jig", "on_floor", "stand", "walk"])
+def test_operator_can_stop_at_every_step(setup, step):
+    sess, imu = _session(setup)
+    res = _go(setup, sess, imu, EmulatedOperator(sess.plant, decline=step))
+    assert res.stage == step and "operator stopped" in res.stopped
+    assert not any(sess.plant.torque_on.values())
+
+
+def test_interrupt_disables_torque(setup):
+    class Interrupting(EmulatedOperator):
+        def confirm(self, step, msg):
+            if step == "walk":
+                raise KeyboardInterrupt
+            return super().confirm(step, msg)
+
+    sess, imu = _session(setup)
+    res = _go(setup, sess, imu, Interrupting(sess.plant))
+    assert "interrupted" in res.stopped and not any(sess.plant.torque_on.values())
+
+
+def test_check_gate(setup):
+    _, robot, zero = setup
+    spec = json.loads(zero)
+    assert not check_gate(spec, robot, 0.15, 10.0)["gate_recorded_and_passed"]
+    spec |= {
+        "params_digest": params_digest(robot.params),
+        "gate": {"pass": True, "command_vx": 0.15, "duration_s": 10},
+    }
+    assert all(check_gate(spec, robot, 0.15, 10.0).values())
+    assert not check_gate(spec, robot, 0.2, 10.0)["same_command_as_gate"]
+    assert not check_gate(spec, robot, 0.15, 30.0)["no_longer_than_gate"]
+    assert np.isclose(jig_tolerance(robot), 2 * np.radians(1.0))
+
+
+def test_guided_cli_transcript(setup, capsys):
+    from rhw.cli import main
+    from rhw.robots import ROBOTS_DIR
+
+    pol = str(ROBOTS_DIR / "q1" / "policies" / "ppo_walk.json")
+    out_root = str(setup[0].parent)
+    assert main(["--out", out_root, "run", "q1", pol, "--emulate", "--guided", "--decline", "stand"]) == 1
+    out = capsys.readouterr().out
+    assert "[on_jig]" in out and "[stand]" in out and "operator stopped" in out and "[walk]" not in out

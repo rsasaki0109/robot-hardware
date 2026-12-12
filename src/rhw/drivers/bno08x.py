@@ -241,6 +241,10 @@ class Bno08x:
             k += 1
         return k
 
+    def drain(self) -> int:
+        """Read everything queued (after the host was busy elsewhere, e.g. waiting for a person)."""
+        return self.poll(max_packets=100_000)
+
     def start(self, timeout_s: float = 1.0) -> None:
         """Soft reset, wait for "reset complete", enable the two reports, wait for both."""
         self._send(CHAN_EXECUTABLE, bytes([EXEC_RESET]))

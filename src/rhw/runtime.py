@@ -83,11 +83,65 @@ class RunResult:
     stopped: str = "completed"
     max_tilt_deg: float = 0.0
     overruns: int = 0
+    imu_dropped: int = 0
     rows: list = field(default_factory=list)
 
 
 def tilt_deg(gravity_body: np.ndarray) -> float:
     return float(np.degrees(np.arccos(np.clip(-gravity_body[2], -1.0, 1.0))))
+
+
+def ramp(bus, imu, clock, target: dict[str, float], dt: float, ramp_s: float) -> None:
+    """Move smoothly (cosine profile) from the measured position to ``target``. Torque must be on."""
+    q0 = bus.read_positions()
+    t0 = clock.now()
+    n = max(1, int(round(ramp_s / dt)))
+    for k in range(1, n + 1):
+        s = 0.5 - 0.5 * np.cos(np.pi * k / n)
+        bus.write_positions({j: q0[j] + s * (target[j] - q0[j]) for j in q0 if j in target})
+        clock.sleep_until(t0 + k * dt)
+        bus.read_positions()
+        imu.read()  # keep the IMU drained, and fail before walking if it is not reporting
+
+
+def walk(
+    bus,
+    imu,
+    clock,
+    ctrl: PolicyController,
+    duration: float,
+    max_tilt_deg: float = 45.0,
+    ground_truth=None,
+    res: RunResult | None = None,
+) -> RunResult:
+    """The policy loop at the policy's control rate. Tilt beyond ``max_tilt_deg`` disables torque.
+    Exceptions propagate (the caller disables torque)."""
+    res = res or RunResult()
+    dt = ctrl.dt
+    t1 = clock.now()
+    for k in range(int(round(duration / dt))):
+        q = bus.read_positions()
+        g, w = imu.read()
+        tilt = tilt_deg(g)
+        res.max_tilt_deg = max(res.max_tilt_deg, tilt)
+        if tilt > max_tilt_deg:
+            res.stopped = f"tilt {tilt:.0f} deg > {max_tilt_deg:.0f}: torque disabled"
+            bus.set_torque(False)
+            break
+        heading = imu.heading() if getattr(ctrl, "observe_heading", False) else None
+        sent = bus.write_positions(ctrl(q, g, w, heading))
+        row = {"t": round(clock.now() - t1, 4), "tilt_deg": round(tilt, 2)}
+        if ground_truth is not None:
+            row.update(dict(zip(("x", "y", "z"), np.round(ground_truth(), 4))))
+        row.update({f"q_{n}": round(v, 4) for n, v in q.items()})
+        row.update({f"cmd_{n}": round(v, 4) for n, v in sent.items()})
+        res.rows.append(row)
+        res.steps += 1
+        deadline = t1 + (k + 1) * dt
+        if clock.now() > deadline:
+            res.overruns += 1
+        clock.sleep_until(deadline)
+    return res
 
 
 def run(
@@ -102,44 +156,14 @@ def run(
     max_tilt_deg: float = 45.0,
     ground_truth=None,
 ) -> RunResult:
-    """Ramp to ``stand``, then run the policy for ``duration`` seconds at the policy's control rate."""
+    """Ramp to ``stand``, then run the policy for ``duration`` seconds (no operator steps: see rhw.bringup)."""
     res = RunResult()
-    dt = ctrl.dt
-    q0 = bus.read_positions()
+    bus.read_positions()
     bus.set_torque(True, torque_limit)
-    t0 = clock.now()
     try:
-        n_ramp = max(1, int(ramp_s / dt))
-        for k in range(1, n_ramp + 1):
-            s = 0.5 - 0.5 * np.cos(np.pi * k / n_ramp)
-            bus.write_positions({n: q0[n] + s * (stand[n] - q0[n]) for n in q0})
-            clock.sleep_until(t0 + k * dt)
-            bus.read_positions()
-            imu.read()  # keep the IMU drained, and fail before walking if it is not reporting
-        t1 = clock.now()
-        for k in range(int(round(duration / dt))):
-            q = bus.read_positions()
-            g, w = imu.read()
-            tilt = tilt_deg(g)
-            res.max_tilt_deg = max(res.max_tilt_deg, tilt)
-            if tilt > max_tilt_deg:
-                res.stopped = f"tilt {tilt:.0f} deg > {max_tilt_deg:.0f}: torque disabled"
-                bus.set_torque(False)
-                break
-            heading = imu.heading() if getattr(ctrl, "observe_heading", False) else None
-            sent = bus.write_positions(ctrl(q, g, w, heading))
-            row = {"t": round(clock.now() - t1, 4), "tilt_deg": round(tilt, 2)}
-            if ground_truth is not None:
-                row.update(dict(zip(("x", "y", "z"), np.round(ground_truth(), 4))))
-            row.update({f"q_{n}": round(v, 4) for n, v in q.items()})
-            row.update({f"cmd_{n}": round(v, 4) for n, v in sent.items()})
-            res.rows.append(row)
-            res.steps += 1
-            deadline = t1 + (k + 1) * dt
-            if clock.now() > deadline:
-                res.overruns += 1
-            clock.sleep_until(deadline)
-    except Exception as e:  # bus error etc.: make the robot limp, then report
+        ramp(bus, imu, clock, stand, ctrl.dt, ramp_s)
+        walk(bus, imu, clock, ctrl, duration, max_tilt_deg, ground_truth, res)
+    except Exception as e:  # bus error, stale IMU, ...: make the robot limp, then report
         bus.set_torque(False)
         res.stopped = f"error: {e}: torque disabled"
     return res
@@ -164,47 +188,49 @@ def rehearse_once(
     command_vx: float,
     duration: float,
     torque_limit: float | None = None,
-    calibrate_on_jig: bool = True,
     log_dir: Path | None = None,
+    require_gate: bool = False,
+    operator=None,
 ) -> dict:
-    """Full bring-up on one emulated robot (hidden servo parameters, delay, mounting offsets):
-    calibrate on the jig (in memory) -> place on the floor -> ramp to stand -> run the policy."""
+    """The guided bring-up (rhw.bringup) on one emulated robot: hidden servo parameters, delay, mounting
+    offsets and IMU errors; an emulated operator does the physical steps (jig, floor)."""
+    from .bringup import EmulatedOperator, emulate_saved_calibration, guided_run
     from .drivers import bno08x as bno
-    from .drivers import feetech as ft
     from .drivers.emulator import EmulatedBno08x
-    from .hw import calibrate, open_session
+    from .hw import open_session
 
     sess = open_session(robot, build_dir, emulate=True, seed=seed, keyframe="calib")
-    if calibrate_on_jig and "calib" in robot.poses:
-        new = calibrate(sess.bus, robot.poses["calib"])
-        sess.bus.joints = {n: ft.JointMap(j.id, j.sign, new[n]) for n, j in sess.bus.joints.items()}
-    sess.plant.reset("stand")
+    emulate_saved_calibration(sess, robot)
     cfg = bno.ImuConfig.from_hardware_yaml(robot.meta["hardware"])
     dev = EmulatedBno08x(sess.plant, robot.root, mount=cfg.mount, seed=seed)
     imu = bno.Bno08x(dev, sess.clock, cfg.mount, cfg.rate_hz)  # the real driver, on the emulated I2C bytes
     imu.start()
-    ctrl = PolicyController(robot, policy_json, command_vx)
+    op = (operator or EmulatedOperator)(sess.plant)  # factory: plant -> operator
     tl = torque_limit if torque_limit is not None else robot.meta["hardware"]["safety"]["torque_limit"]
     truth = partial(sess.plant.base_position, robot.root)
-    x0 = truth()
-    res = run(sess.bus, imu, sess.clock, ctrl, robot.poses["stand"], duration, tl, ground_truth=truth)
-    x1 = truth()
-    walked = res.steps * ctrl.dt
+    b = guided_run(
+        robot, policy_json, sess.bus, imu, sess.clock, op, command_vx, duration, tl, require_gate, truth
+    )
+    w = b.walk or RunResult(stopped=b.stopped)
+    x0, x1 = b.x_walk or (truth(), truth())
+    walked = w.steps * (PolicyController(robot, policy_json, command_vx).dt)
     summary = {
         "seed": seed,
-        "stopped": res.stopped,
-        "steps": res.steps,
+        "stopped": "completed" if b.ok else b.stopped,
+        "stage": b.stage,
+        "steps": w.steps,
         "distance_x_m": round(float(x1[0] - x0[0]), 3),
         "mean_vx": round(float(x1[0] - x0[0]) / walked, 3) if walked else 0.0,
         "lateral_drift_m": round(float(x1[1] - x0[1]), 3),
-        "max_tilt_deg": round(res.max_tilt_deg, 1),
+        "max_tilt_deg": round(w.max_tilt_deg, 1),
         "torque_limit": tl,
         "command_vx": command_vx,
-        "policy_params_match": ctrl.params_match,
-        "imu_packets_dropped": imu.dropped,
+        "policy_params_match": PolicyController(robot, policy_json, command_vx).params_match,
+        "imu_packets_dropped_walking": getattr(w, "imu_dropped", 0),
+        "bringup": b.measured,
     }
     if log_dir is not None:
-        write_log(Path(log_dir) / f"emulated_seed{seed}.csv", res.rows, {"source": "emulator", **summary})
+        write_log(Path(log_dir) / f"emulated_seed{seed}.csv", w.rows, {"source": "emulator", **summary})
     return summary
 
 
@@ -229,16 +255,13 @@ def rehearse(
     command_vx: float = 0.15,
     duration: float = 10.0,
     torque_limit: float | None = None,
-    calibrate_on_jig: bool = True,
     baseline: bool = False,
 ) -> dict:
     """``rehearse_once`` over several emulated robots; optionally the zero policy (open-loop trot) too."""
 
     log_dir = Path(build_dir) / "runs"
     runs = [
-        rehearse_once(
-            robot, build_dir, policy_json, s, command_vx, duration, torque_limit, calibrate_on_jig, log_dir
-        )
+        rehearse_once(robot, build_dir, policy_json, s, command_vx, duration, torque_limit, log_dir)
         for s in seeds
     ]
     out = {
@@ -251,10 +274,7 @@ def rehearse(
         n = len(spec["actuators"])
         obs_dim = 7 + 3 * n + 2 + int(spec["env"].get("observe_heading", False))
         zero = LinearPolicy.zeros(obs_dim, n).to_json(spec)
-        b = [
-            rehearse_once(robot, build_dir, zero, s, command_vx, duration, torque_limit, calibrate_on_jig)
-            for s in seeds
-        ]
+        b = [rehearse_once(robot, build_dir, zero, s, command_vx, duration, torque_limit) for s in seeds]
         out["open_loop_trot"] = _aggregate(b, command_vx)
         out["gate"] = gate(out["policy"], out["open_loop_trot"])
     return out

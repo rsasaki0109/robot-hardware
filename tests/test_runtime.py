@@ -82,13 +82,24 @@ def test_tilt_stop_disables_torque(built):
     assert not any(sess.plant.torque_on.values())
 
 
-def test_cli_refuses_real_hardware(built, tmp_path):
+def test_cli_refuses_real_hardware_without_ack_or_gate(built, tmp_path):
     p = tmp_path / "p.json"
     p.write_text(built[2])
     with pytest.raises(SystemExit, match="i-understand"):
         main(["run", "q1", str(p)])
-    with pytest.raises(SystemExit, match="IMU driver"):
+    # acknowledged, but the policy never passed the gate: refused before any port is opened
+    with pytest.raises(SystemExit, match="gate_recorded_and_passed"):
         main(["run", "q1", str(p), "--i-understand-this-moves-hardware"])
+
+
+def test_cli_refuses_hardware_without_imu_interrupt_line(tmp_path):
+    from pathlib import Path
+
+    from rhw.robots import ROBOTS_DIR
+
+    pol = Path(ROBOTS_DIR / "q1" / "policies" / "ppo_walk.json")
+    with pytest.raises(SystemExit, match="int_gpio"):
+        main(["run", "q1", str(pol), "--i-understand-this-moves-hardware"])
 
 
 def test_gate_rules():

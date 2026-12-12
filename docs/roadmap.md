@@ -36,7 +36,9 @@
 - [x] IMU（BNO085）ドライバ（`rhw.drivers.bno08x`、I2C 上の SHTP/SH-2、標準ライブラリと numpy のみ）と、同じプロトコルを
   バイト単位で再現するエミュレータ。ゲートは実ドライバを通して実行する。読み取り専用の台上確認 `rhw hw imu` を追加。実機では未検証
 - [ ] **(実機)** BNO085 の H_INTN を Pi の GPIO に配線し、`hardware.yaml` の `imu.int_gpio` を決める。`rhw hw imu q1` で軸の向きと取付誤差を確かめる
-- [ ] 実機用の立ち上げ手順を `rhw run` に実装する（治具校正 → 床に置く → 確認プロンプト）。それまで `rhw run` は実機を拒否する
+- [x] 実機用の立ち上げ手順（`rhw.bringup`、`rhw run ... --i-understand-this-moves-hardware`）: 人が各段階を確認する対話式の手順。
+  実機と同じ手順をエミュレータで操作者ごと再現し（`--emulate --guided`）、ゲートもこの手順で実行する。実機では未実行
+- [ ] **(実機)** Q1 の初回歩行: `rhw hw imu` で IMU を確認したあと、`rhw run` の対話式手順で行う
 - [x] より強い学習: CPU の PPO と MLP ポリシー（`rhw rl train --algo ppo`、約 20 分）。エミュレータのゲートを初めて通過した（`robots/q1/policies/ppo_walk.json`）
 - [x] まっすぐ歩く能力: IMU の相対ヨー（BNO085 の game rotation vector を想定、ドリフトはランダム化）を観測に加え、横ずれをトロットの約 4 分の 1 にした。ゲートに横ずれの条件を追加
 - [ ] **(実機)** IMU のヨードリフトの実測: `rhw hw imu q1 --duration 600`（静止）。現在の ±2°/分は、データシートの公称値 0.5°/分に余裕を持たせた値

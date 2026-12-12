@@ -103,6 +103,15 @@ rhw check q1                      # 同定済みゲインで Q1 の sim チェ�
   - 軸の確認: 前を下げると重力の x が正に、左側を下げると重力の y が正に増える。上から見て反時計回りに回すと heading が増える。
   - `--duration 600` で静止時のヨードリフトを測る。結果は `build/q1/runs/imu_hardware.csv` に保存され、カタログには書き込まない。
 
+## 6. Q1 をポリシーで歩かせる（未実行の手順）
+
+1. 前提: §5 の校正（`rhw hw calibrate q1 --pose calib --write`）と IMU の確認が済んでいること。
+2. エミュレータで手順を確認する: `rhw run q1 robots/q1/policies/ppo_walk.json --emulate --guided`
+3. 前方 2 m を空け、ループキー（電源スイッチ）を手の届く位置に置く。
+4. `rhw run q1 robots/q1/policies/ppo_walk.json --i-understand-this-moves-hardware` を実行し、表示に従う。
+   各段階で `yes` 以外を入力すると、その場でトルクを切って止まる。Ctrl-C でも止まる。
+5. ログは `build/q1/runs/hardware_<時刻>.csv` に保存される（カタログや hardware.yaml には書き込まない）。
+
 ## 同定モデルの限界
 
 - 現在のモデルは「位置サーボ = 飽和付き P 制御 + 粘性 + クーロン摩擦 + ロータ慣性 + 一定遅延」である。
