@@ -26,3 +26,7 @@ td.num, th.num { text-align: right; }
 .big { font-size: 22px; font-weight: 600; }
 .muted { color: var(--muted); font-size: 12px; }
 a { color: inherit; }
+.sim-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
+.sim-row label { display: inline-block; }
+.sim-row select { font: inherit; }
+.sim-state { font-size: 12px; font-variant-numeric: tabular-nums; min-height: 1.5em; }

@@ -21,7 +21,15 @@ from functools import partial
 import numpy as np
 from build123d import Axis, Box, Cylinder, Plane, Pos, Rot, Sphere, mirror
 
-from rhw.cadlib import box_visual, horn_bolt_holes, place, rounded_bar, servo_case_box, servo_visual
+from rhw.cadlib import (
+    box_visual,
+    horn_bolt_holes,
+    place,
+    rounded_bar,
+    servo_case_box,
+    servo_mount_holes,
+    servo_visual,
+)
 from rhw.catalog import Catalog
 from rhw.control.leg3 import Leg3
 from rhw.geometry import Pose, axis_angle, frame_from_xz
@@ -62,6 +70,7 @@ class Q1Geometry:
         self.horn_t = g["horn_thickness"]
         self.horn_r = g["horn_diameter"] / 2
         self.c = p["clearance"]
+        self.screw_d = p.get("mount_screw_clearance", 2.4)
         b, lg = p["body"], p["leg"]
         self.hx, self.hy = b["hip_x"], b["hip_y"]
         self.wall, self.floor, self.lid = b["wall"], b["floor"], b["lid"]
@@ -99,7 +108,16 @@ class Q1Geometry:
                 x1 - x0, yhi - ylo, ped_h
             )
             shell += ped
+            # back plate against the case bottom: M2 screws into the servo's bottom-face holes
+            rib_x = hx - self.H - self.bt / 2
+            rib_ztop = self.W / 2 + self.c
+            shell += Pos(sx * rib_x, sy * (ylo + yhi) / 2, (z_floor + rib_ztop) / 2) * Box(
+                self.bt, yhi - ylo, rib_ztop - z_floor
+            )
             shell -= place(servo_case_box(self.act, self.c), self.roll_servo_pose(sx, sy))
+            holes = self.mount_holes(self.bt)
+            if holes is not None:
+                shell -= place(holes, self.roll_servo_pose(sx, sy))
         # lid bosses with heat-set insert holes
         for bx, by in self.boss_xy():
             boss = Pos(bx, by, (z_floor + h / 2) / 2) * Cylinder(4.0, h / 2 - z_floor)
@@ -109,6 +127,10 @@ class Q1Geometry:
         for x in (-30, 30):
             shell -= Pos(x, 0, -h / 2 + self.floor / 2) * Box(16, 8, self.floor + 1)
         return shell
+
+    def mount_holes(self, plate_t: float):
+        """Clearance holes for the case-bottom screws through a plate of thickness plate_t (servo frame)."""
+        return servo_mount_holes(self.act, "bottom", plate_t, self.screw_d)
 
     def boss_xy(self):
         bx = self.hx - self.H - self.c - 6
@@ -150,6 +172,9 @@ class Q1Geometry:
         holes = horn_bolt_holes(self.act, bt, ht).rotate(Axis.Y, 90)
         part -= holes
         part -= place(servo_case_box(self.act, c), self.pitch_servo_pose(1, 1))
+        holes = self.mount_holes(bt)  # through the inner plate, into the pitch servo's bottom face
+        if holes is not None:
+            part -= place(holes, self.pitch_servo_pose(1, 1))
         return _mirror(part, sx, sy)
 
     def thigh(self, sx: int, sy: int):
@@ -164,6 +189,9 @@ class Q1Geometry:
         back = Pos(0, ht + lt / 2, cz) * Box(W + 2 * c + 2 * bt, lt, L + 2 * c + 2 * bt)
         part = bar + sleeve + back
         part -= horn_bolt_holes(self.act, lt, ht).rotate(Axis.X, -90)
+        holes = self.mount_holes(lt)  # through the back plate, into the knee servo's bottom face
+        if holes is not None:
+            part -= place(holes, self.knee_servo_pose(1))
         return _mirror(part, 1, sy)
 
     def shank(self, sx: int, sy: int):
@@ -527,7 +555,7 @@ def checks(res) -> list:
     sleeve_r = g.L1 - g.off - g.L / 2 - g.c - g.bt
     gap = sleeve_r - bracket_r
     need = 2.0
-    return [
+    return [*_mount_screw_checks(g, CheckResult)] + [
         CheckResult(
             "q1.pitch_sweep_clearance",
             "pass" if gap >= need else "fail",
@@ -537,3 +565,45 @@ def checks(res) -> list:
             limit=need,
         )
     ]
+
+
+MIN_MOUNT_SCREWS = 4  # ASSUMPTION: case screws per servo, so a servo cannot rock about one pair of screws
+
+
+def _mount_screw_checks(g: Q1Geometry, CheckResult) -> list:
+    """Each servo case must be screwed to the part that carries it: count case holes (catalog positions)
+    whose screw passes through solid printed material (a 1 mm wall around the clearance hole, >= 90 % filled)."""
+    from build123d import Cylinder, Pos
+
+    from rhw.cadlib import servo_mount_hole_axes
+
+    axes = servo_mount_hole_axes(g.act, "bottom")
+    if not axes:
+        return [CheckResult("q1.servo_mount_screws", "warn", f"{g.act.id}: no case-hole data in the catalog")]
+    holders = {
+        "roll (chassis)": (g.chassis(), g.roll_servo_pose(1, 1), g.bt),
+        "pitch (hip bracket)": (g.hip_bracket(1, 1), g.pitch_servo_pose(1, 1), g.bt),
+        "knee (thigh)": (g.thigh(1, 1), g.knee_servo_pose(1), g.lt),
+    }
+    out = []
+    r_in = g.screw_d / 2
+    for name, (part, pose, t) in holders.items():
+        engaged = 0
+        for x, y, z in axes:
+            ring = Pos(x, y, z - t / 2) * (Cylinder(r_in + 1.0, t) - Cylinder(r_in + 0.01, t))
+            ring = place(ring, pose)
+            filled = (part & ring).volume / ring.volume
+            hole = place(Pos(x, y, z - t / 2) * Cylinder(r_in - 0.05, t * 0.9), pose)
+            if filled >= 0.9 and (part & hole).volume < 1e-3:
+                engaged += 1
+        out.append(
+            CheckResult(
+                f"q1.servo_mount_screws.{name.split()[0]}",
+                "pass" if engaged >= MIN_MOUNT_SCREWS else "fail",
+                f"{name}: {engaged} of {len(axes)} case screws pass through solid material "
+                f"(need >= {MIN_MOUNT_SCREWS}; hole positions from the catalog, unverified on a real servo)",
+                value=engaged,
+                limit=MIN_MOUNT_SCREWS,
+            )
+        )
+    return out

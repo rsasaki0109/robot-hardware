@@ -102,6 +102,18 @@ def params_digest(params: dict) -> str:
     return hashlib.sha256(json.dumps(params, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
+def design_digest(robot) -> str:
+    """Fingerprint of everything a policy depends on: the robot parameters and the catalog data (geometry,
+    performance, electrical, sim) of the actuators it uses. Prices and sources do not count."""
+    from ..catalog import load_catalog
+
+    cat = load_catalog()
+    acts = sorted({j.actuator for j in robot.joints if j.actuator})
+    keep = ("geometry", "performance", "electrical", "sim", "sim_identified")
+    data = {a: {k: cat[a].data.get(k) for k in keep} for a in acts}
+    return params_digest({"params": robot.params, "actuators": data})
+
+
 def load_policy(text: str) -> tuple[Policy, dict]:
     d = json.loads(text)
     kind = d.pop("type", "linear_residual")

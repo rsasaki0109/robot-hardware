@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from .env import LocomotionEnv
-from .policy import LinearPolicy, Policy, params_digest
+from .policy import LinearPolicy, Policy, design_digest
 
 
 @dataclass
@@ -207,7 +207,7 @@ def save_policy(path: Path, policy: Policy, env: LocomotionEnv, meta: dict) -> N
         "(tick-quantized), dq*0.1(n) (finite difference), last_action(n), sin/cos gait phase(2)",
         "action": "residual rad = action_scale * clip(a,-1,1), added to rhw.control.gait.TrotGait targets",
         "status": "UNVERIFIED: trained in simulation only",
-        "params_digest": params_digest(env.robot.params),
+        "design_digest": design_digest(env.robot),
         "variant": env.robot.meta.get("variant"),
         **meta,
     }

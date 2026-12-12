@@ -9,7 +9,8 @@
   <script type="importmap">
     { "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+        "@mujoco/mujoco": "https://cdn.jsdelivr.net/npm/@mujoco/mujoco@4.1.0/mujoco.js"
     } }
   </script>
 </head>
@@ -32,6 +33,18 @@
         <label><input type="checkbox" id="show-printed" checked> printed parts</label>
         <label id="fixture-row" style="display:none"><input type="checkbox" id="show-fixture"> <span id="fixture-label">fixture</span></label>
         <div id="joints"></div>
+      </section>
+      <section id="sim-section" style="display:none">
+        <h2>Simulate (MuJoCo in the browser)</h2>
+        <div class="sim-row">
+          <label>controller <select id="sim-ctrl"></select></label>
+          <label>speed <select id="sim-vx"></select> m/s</label>
+        </div>
+        <button id="sim-start">Start</button><button id="sim-stop">Stop</button><button id="sim-reset">Reset</button>
+        <div id="sim-state" class="sim-state"></div>
+        <p class="muted">Same scene.xml and controller as <code>rhw.rl.env</code>, nominal model (no randomization,
+          no IMU error, no latency). Loads MuJoCo's WebAssembly build (~6 MB) on first start. Simulation of an
+          UNVERIFIED design: it does not show that the hardware will walk.</p>
       </section>
       <section>
         <h2>Cost &amp; mass</h2>

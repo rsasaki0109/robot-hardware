@@ -12,11 +12,26 @@ feetech_sts3215_12v:
   mass: 0.055
   dims: [45.2, 24.7, 35.0]
   price: {usd: 18.0, as_of: "2026-12", note: "approx. single-unit retail; frequently out of stock"}
-  sources: ["Feetech official store", "Waveshare", "AliExpress", "Seeed Studio"]
+  sources:
+    - "Feetech official store"
+    - "Waveshare"
+    - "AliExpress"
+    - "Seeed Studio"
+    - "geometry: Waveshare ST3215 3D model (https://files.waveshare.com/upload/5/59/ST3215-3D.zip, ST3215.step) and
+      2D drawing (https://files.waveshare.com/upload/0/08/ST3215-2D.zip, titled SCS215, 2022-06-08), read 2026-12-12"
   verified: false
-  geometry: {length: 45.2, width: 24.7, height: 35.0, shaft_offset: 11.2,
-             horn_diameter: 20.0, horn_thickness: 3.0, horn_bolt_circle: 14.0, horn_bolt_count: 4,
-             horn_bolt_diameter: 2.2}
+  # Case and horn from the Waveshare drawing (45.22 x 24.72, 32 body / 35 to the horn face, shaft 10.11 from the
+  # horn-side end, horn D19.2, bolt pattern 14) and holes measured on the STEP model (cylinder axes). Not measured
+  # on a physical servo. height = case body; horn_thickness = case top face to horn outer face.
+  geometry: {length: 45.22, width: 24.72, height: 32.0, shaft_offset: 12.5,
+             horn_diameter: 19.2, horn_thickness: 3.0, horn_bolt_circle: 14.0, horn_bolt_count: 4,
+             horn_bolt_diameter: 2.5, horn_bolt_angle0_deg: 0.0,
+             # holes in the case faces (STEP: D1.6 blind holes, thread not stated). [x, y] in mm, x from the
+             # shaft axis toward the far end of the case, y across the width. top = horn side.
+             mount_holes: {diameter: 1.6, top_depth: 1.4, bottom_depth: 2.8,
+                           top: [[8.3, 10.25], [8.3, -10.25], [29.0, 10.25], [29.0, -10.25]],
+                           bottom: [[-7.1, 9.35], [-7.1, -9.35], [8.3, 10.25], [8.3, -10.25],
+                                    [32.75, 10.25], [32.75, -10.25]]}}
   electrical: {voltage_nominal: 12.0, voltage_max: 12.6, stall_current: 2.7, idle_current: 0.15,
                bus: feetech_scs_ttl_half_duplex}
   performance: {stall_torque: 2.94, continuous_torque: 0.98, no_load_speed: 4.7, gear_ratio: 345,

@@ -161,12 +161,12 @@ def jig_tolerance(robot) -> float:
 
 def check_gate(spec: dict, robot, command_vx: float, duration: float) -> dict:
     """A policy may move hardware only within what passed the emulator gate."""
-    from .rl.policy import params_digest
+    from .rl.policy import design_digest
 
     g = spec.get("gate") or {}
     checks = {
         "gate_recorded_and_passed": bool(g.get("pass")),
-        "trained_on_current_design": spec.get("params_digest") == params_digest(robot.params),
+        "trained_on_current_design": spec.get("design_digest") == design_digest(robot),
         "same_command_as_gate": g.get("command_vx") is not None and abs(command_vx - g["command_vx"]) < 1e-9,
         "no_longer_than_gate": g.get("duration_s") is not None and duration <= g["duration_s"] + 1e-9,
     }

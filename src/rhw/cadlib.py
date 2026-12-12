@@ -50,10 +50,37 @@ def horn_bolt_holes(item: Item, depth: float, z0: float) -> Shape:
     n = int(g["horn_bolt_count"])
     d = g["horn_bolt_diameter"]
     holes = Pos(0, 0, z0 + depth / 2) * Cylinder(3.0, depth + 0.2)  # centre screw access
+    a0 = np.radians(g["horn_bolt_angle0_deg"]) if "horn_bolt_angle0_deg" in g else np.pi / n
     for k in range(n):
-        a = 2 * np.pi * k / n + np.pi / n
+        a = 2 * np.pi * k / n + a0
         holes += Pos(r * np.cos(a), r * np.sin(a), z0 + depth / 2) * Cylinder(d / 2, depth + 0.2)
     return holes
+
+
+def servo_mount_holes(item: Item, face: str, depth: float, diameter: float) -> Shape | None:
+    """Screw clearance holes through a plate of thickness ``depth`` lying against the case face ``face``
+    ("top" = horn side at z = 0, "bottom" at z = -height), servo frame, at the catalog's case-hole positions.
+    None if the catalog has no hole data for this servo."""
+    g = servo_geometry(item)
+    mh = g.get("mount_holes")
+    if not mh:
+        return None
+    z = depth / 2 if face == "top" else -g["height"] - depth / 2
+    holes = None
+    for x, y in mh[face]:
+        h = Pos(-x, y, z) * Cylinder(
+            diameter / 2, depth + 0.4
+        )  # catalog x points away from the shaft = -x here
+        holes = h if holes is None else holes + h
+    return holes
+
+
+def servo_mount_hole_axes(item: Item, face: str) -> list[tuple[float, float, float]]:
+    """(x, y, z_face) of each case hole in the servo frame (for checks)."""
+    g = servo_geometry(item)
+    mh = g.get("mount_holes") or {}
+    z = 0.0 if face == "top" else -g["height"]
+    return [(-x, y, z) for x, y in mh.get(face, [])]
 
 
 def box_visual(item: Item) -> Shape:

@@ -8,6 +8,7 @@ actuator: feetech_sts3215_12v
 material: pla
 foot_material: tpu95a
 clearance: 0.3          # servo pocket clearance per side
+mount_screw_clearance: 2.4  # mm, clearance hole for the M2 screws into the servo case (ASSUMPTION: M2, see catalog)
 body:
   hip_x: 100.0          # x of roll-servo horn face (= front/rear outer wall)
   hip_y: 38.0           # |y| of roll-servo shaft
@@ -18,7 +19,7 @@ body:
 leg:
   pitch_offset_y: 35.0  # pitch horn face, lateral offset from roll shaft
   bracket_t: 4.0
-  thigh_length: 84.0     # >= 84 keeps 2 mm swept clearance to the hip bracket (q1.pitch_sweep_clearance)
+  thigh_length: 85.0     # >= 85 keeps 2 mm swept clearance to the hip bracket (q1.pitch_sweep_clearance)
   shank_length: 80.0
   link_t: 4.0
   link_width: 16.0

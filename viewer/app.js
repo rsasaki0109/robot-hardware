@@ -3,6 +3,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { STLLoader } from "three/addons/loaders/STLLoader.js";
+import { loadModel, loadSceneFiles, WebSim } from "./sim.js";
 
 const $ = (id) => document.getElementById(id);
 const canvas = $("c");
@@ -101,10 +102,12 @@ function setJoint(name, q) {
 }
 
 function applyPose(data, poseName) {
+  stopSim();
   const pose = data.poses[poseName] || {};
   for (const name of Object.keys(joints)) setJoint(name, pose[name] ?? 0);
   // drop the robot (and a shown fixture) so the lowest visible point touches the grid
   robotRoot.position.set(0, 0, 0);
+  robotRoot.quaternion.identity();
   robotRoot.updateMatrixWorld(true);
   const box = new THREE.Box3();
   robotRoot.traverse((o) => { if (o.isMesh && (o.visible || !o.userData.fixture)) box.expandByObject(o); });
@@ -153,6 +156,120 @@ function renderPanels(base, data, bom, report) {
     `<p class="muted">STL for printing: ${base}/print/*.stl · STEP: run <code>rhw build</code> locally.</p>`;
 }
 
+// ------------------------------------------------------------------ in-browser simulation (sim.js)
+let mujoco = null;
+const simState = { cfg: null, base: null, model: null, sim: null, running: false, acc: 0, last: 0 };
+
+function stopSim() {
+  simState.running = false;
+}
+
+function disposeSim() {
+  stopSim();
+  if (simState.sim) simState.sim.delete();
+  if (simState.model) simState.model.delete();
+  Object.assign(simState, { cfg: null, model: null, sim: null });
+}
+
+function showSimState(extra = "") {
+  const s = simState.sim && simState.sim.state();
+  $("sim-state").innerHTML = s
+    ? `t ${s.t.toFixed(1)} s · x ${s.x.toFixed(2)} m · y ${s.y.toFixed(2)} m · vx ${s.vx.toFixed(2)} m/s · tilt ${s.tilt.toFixed(1)}°` +
+      (s.fallen ? ' · <span class="st-fail">fallen</span>' : "") + extra
+    : extra;
+}
+
+function syncSimPose() {
+  const { sim, cfg } = simState;
+  const q = sim.d.qpos;
+  cfg.joints.forEach((n, j) => { if (joints[n]) setJoint(n, q[sim.qadr[j]]); });
+  robotRoot.position.set(q[0], q[1], q[2]);
+  robotRoot.quaternion.set(q[4], q[5], q[6], q[3]);
+  // follow the robot: move the camera with the orbit target
+  const dx = q[0] - controls.target.x, dy = q[1] - controls.target.y;
+  controls.target.x += dx; controls.target.y += dy;
+  camera.position.x += dx; camera.position.y += dy;
+}
+
+async function resetSim() {
+  stopSim();
+  const { cfg, base } = simState;
+  try {
+    if (!mujoco) {
+      showSimState("loading MuJoCo (WebAssembly)…");
+      mujoco = await (await import("@mujoco/mujoco")).default();
+    }
+    if (!simState.model) {
+      showSimState("loading scene…");
+      const files = await loadSceneFiles(
+        async (p) => { const r = await fetch(`${base}/${p}`); if (!r.ok) throw new Error(`${p}: ${r.status}`); return r.text(); },
+        async (p) => { const r = await fetch(`${base}/${p}`); if (!r.ok) throw new Error(`${p}: ${r.status}`); return new Uint8Array(await r.arrayBuffer()); },
+        cfg.scene,
+      );
+      simState.model = loadModel(mujoco, files, cfg.scene);
+    }
+    const choice = $("sim-ctrl").value;
+    const pol = cfg.policies.find((p) => p.name === choice);
+    const spec = pol ? await (await fetch(`${base}/${pol.file}`)).json() : null;
+    if (simState.sim) simState.sim.delete();
+    simState.sim = new WebSim(mujoco, simState.model, cfg, spec);
+    simState.sim.reset(parseFloat($("sim-vx").value));
+    syncSimPose();
+    showSimState();
+    return true;
+  } catch (e) {
+    console.error(e);
+    showSimState(`<span class="st-fail">simulation unavailable: ${e.message || e}</span>`);
+    return false;
+  }
+}
+
+function stepSim(now) {
+  if (!simState.running) return;
+  const { sim, cfg } = simState;
+  simState.acc += Math.min(0.1, (now - simState.last) / 1000);
+  simState.last = now;
+  while (simState.acc >= cfg.control_dt && !sim.fallen) {
+    sim.step();
+    simState.acc -= cfg.control_dt;
+  }
+  syncSimPose();
+  showSimState();
+  if (sim.fallen) stopSim();
+}
+
+async function setupSim(base) {
+  disposeSim();
+  simState.base = base;
+  const r = await fetch(`${base}/websim.json`);
+  $("sim-section").style.display = r.ok ? "" : "none";
+  if (!r.ok) return;
+  const cfg = (simState.cfg = await r.json());
+  const ctrl = $("sim-ctrl");
+  ctrl.innerHTML = "";
+  ctrl.add(new Option("open-loop trot", ""));
+  for (const p of cfg.policies) {
+    const note = p.current_design ? (p.gate_pass ? "gate PASS" : "gate not passed") : "trained on a DIFFERENT design";
+    ctrl.add(new Option(`${p.name} (${note})`, p.name));
+  }
+  const best = cfg.policies.find((p) => p.current_design && p.gate_pass);
+  if (best) ctrl.value = best.name;
+  const vx = $("sim-vx");
+  vx.innerHTML = "";
+  for (const v of cfg.vx_grid) vx.add(new Option(v.toFixed(3), String(v)));
+  vx.value = String(cfg.vx_grid.reduce((a, b) => (Math.abs(b - 0.15) < Math.abs(a - 0.15) ? b : a)));
+  showSimState("");
+  $("sim-start").onclick = async () => {
+    if (!simState.sim || simState.sim.fallen) { if (!(await resetSim())) return; }
+    simState.running = true;
+    simState.acc = 0;
+    simState.last = performance.now();
+  };
+  $("sim-stop").onclick = stopSim;
+  $("sim-reset").onclick = resetSim;
+  ctrl.onchange = vx.onchange = () => { if (simState.sim) resetSim(); };
+}
+
 async function loadRobot(name) {
   const base = `robots/${name}`;
   const data = await (await fetch(`${base}/robot.json`)).json();
@@ -164,6 +281,7 @@ async function loadRobot(name) {
   robotRoot = await buildRobot(base, data);
   scene.add(robotRoot);
   renderPanels(base, data, bom, report);
+  await setupSim(base);
   applyPose(data, data.poses.stand ? "stand" : Object.keys(data.poses)[0]);
   for (const id of ["show-purchased", "show-printed"]) {
     $(id).onchange = () => robotRoot.traverse((o) => {
@@ -196,5 +314,5 @@ async function main() {
   await loadRobot(sel.value);
 }
 
-renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+renderer.setAnimationLoop((now) => { stepSim(now); controls.update(); renderer.render(scene, camera); });
 main().catch((e) => { document.body.dataset.error = String(e); console.error(e); });

@@ -573,17 +573,17 @@ def check_policies(res: BuildResult) -> list[CheckResult]:
     """Committed policies (robots/<design>/policies/*.json) must have been trained on the current parameters."""
     import json
 
-    from .rl.policy import params_digest
+    from .rl.policy import design_digest
     from .robots import ROBOTS_DIR
 
     robot = res.robot
     out = []
-    cur = params_digest(robot.params)
+    cur = design_digest(robot)
     for path in sorted((ROBOTS_DIR / robot.meta.get("design", robot.name) / "policies").glob("*.json")):
         spec = json.loads(path.read_text())
         if spec.get("variant") != robot.meta.get("variant"):
             continue
-        ok = spec.get("params_digest") == cur
+        ok = spec.get("design_digest") == cur
         gate = spec.get("gate", {})
         out.append(
             CheckResult(
@@ -594,7 +594,7 @@ def check_policies(res: BuildResult) -> list[CheckResult]:
                     if ok
                     else "trained on DIFFERENT parameters: retrain (`rhw rl train`) and re-run the gate"
                 ),
-                details={"trained_on": spec.get("params_digest"), "current": cur},
+                details={"trained_on": spec.get("design_digest"), "current": cur},
             )
         )
     return out

@@ -10,7 +10,7 @@ from rhw.bringup import EmulatedOperator, check_gate, emulate_saved_calibration,
 from rhw.drivers import bno08x as bno
 from rhw.drivers.emulator import EmulatedBno08x
 from rhw.hw import open_session
-from rhw.rl.policy import LinearPolicy, params_digest
+from rhw.rl.policy import LinearPolicy, design_digest
 
 pytestmark = pytest.mark.slow
 
@@ -116,7 +116,7 @@ def test_check_gate(setup):
     spec = json.loads(zero)
     assert not check_gate(spec, robot, 0.15, 10.0)["gate_recorded_and_passed"]
     spec |= {
-        "params_digest": params_digest(robot.params),
+        "design_digest": design_digest(robot),
         "gate": {"pass": True, "command_vx": 0.15, "duration_s": 10},
     }
     assert all(check_gate(spec, robot, 0.15, 10.0).values())

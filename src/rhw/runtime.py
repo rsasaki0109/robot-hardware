@@ -24,7 +24,7 @@ from .control.gait import TrotGait
 from .control.leg3 import legs_from_robot
 from .model import Robot
 from .rl.obs import observation, wrap
-from .rl.policy import LinearPolicy, load_policy, params_digest
+from .rl.policy import LinearPolicy, design_digest, load_policy
 
 
 class PolicyController:
@@ -35,8 +35,8 @@ class PolicyController:
         names = [j.name for j in robot.joints]
         if sorted(self.spec["actuators"]) != sorted(names):
             raise ValueError(f"policy was trained for joints {self.spec['actuators']}, robot has {names}")
-        trained_on = self.spec.get("params_digest")
-        self.params_match = trained_on is None or trained_on == params_digest(robot.params)
+        # policies without a digest (or with the older params-only one) do not count as trained on this design
+        self.params_match = self.spec.get("design_digest") == design_digest(robot)
         env = self.spec["env"]
         self.names = list(self.spec["actuators"])
         self.q_nom = np.array(self.spec["q_nominal"])

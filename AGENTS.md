@@ -13,7 +13,7 @@ robots/<name>/params.yaml + robot.py + catalog/*.yaml
       │  rhw build <name>
       ▼
 build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  scene.xml
-               bom.{csv,md,json}  robot.json (viewer)  ros2/  isaaclab_cfg.py
+               bom.{csv,md,json}  robot.json (viewer)  websim.json  ros2/  isaaclab_cfg.py
                report.json  ← read this
 ```
 
@@ -51,7 +51,7 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
 | actuator variant | `rhw build q1 --variant xl430` |
 | tests | `pytest -q` (`-m "not slow"` skips CAD/sim) |
 | lint/format | `ruff check . && ruff format .` |
-| browser viewer | `make serve` → http://localhost:8000 |
+| browser viewer (+ MuJoCo WASM sim) | `make serve` → http://localhost:8000 |
 | RL baseline (CPU, ~1.5 min) | `rhw rl train q1 --iters 80 --directions 24`, `rhw rl eval q1 build/q1/rl/policy.json` |
 | PPO (CPU, ~20 min, needs `.[rl]`) | `rhw rl train q1 --algo ppo --steps 3000000 -o build/q1/rl/ppo.json` |
 | policy gate on 10 emulated robots | `rhw run q1 <policy.json> --emulate --seeds 10 --baseline [--record]` |
@@ -64,6 +64,9 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
   single source of truth.
 - `src/rhw/build.py` handles CAD → STEP/STL, plus exact B-rep mass properties.
 - `src/rhw/export/` holds the URDF, MJCF, BOM, viewer JSON, ROS 2 package, Isaac Lab config and electrical diagram exporters.
+  `export/websim.py` writes the tabulated trot and the committed policies for the viewer's in-browser simulation;
+  `viewer/sim.js` is the JavaScript port of the controller (keep it in step with `rl/env.py`, `rl/obs.py`, `rl/policy.py`:
+  `tests/test_websim.py` compares them).
 - `src/rhw/checks.py` holds the design rules: printability, B-rep interference sweep, power budget, BOM, torque, and sim.
 - `src/rhw/sim.py` runs the MuJoCo stand and walk tests. `src/rhw/control/` has the analytic leg IK and an open-loop trot.
 - `src/rhw/rl/` holds the locomotion RL environment (a residual on the open-loop trot, with domain randomization

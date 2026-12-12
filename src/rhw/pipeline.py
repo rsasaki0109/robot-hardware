@@ -22,6 +22,7 @@ from .export.mjcf import scene_xml, to_mjcf
 from .export.ros2 import write_ros2_package
 from .export.urdf import to_urdf
 from .export.viewer import viewer_json
+from .export.websim import websim_json
 from .robots import load_robot, robot_module
 
 DEFAULT_OUT = REPO_ROOT / "build"
@@ -54,6 +55,7 @@ def run(
     (out / "bom.csv").write_text(bom_csv(bom))
     (out / "bom.md").write_text(bom_markdown(bom))
     (out / "robot.json").write_text(json.dumps(viewer_json(res), indent=1))
+    websim_json(robot, out)
     if robot.electrical:
         (out / "electrical.mmd").write_text(mermaid(robot.electrical, cat))
     write_assembly(res, out, drawings=step)
