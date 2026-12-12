@@ -7,12 +7,12 @@ One sequence for real hardware and for the emulator. Only the operator differs:
 
 Steps, each refused unless its checks pass; any refusal or error leaves torque OFF:
     0 preflight   policy passed the emulator gate for this design, speed and duration (hardware); servos answer;
-                  IMU reports
+                  IMU reports; battery charged, servo voltages agree and are within the servo rating
     1 on_jig      robot seated on the calibration jig -> offsets from the jig must agree with hardware.yaml
                   within 2x the jig's worst-case angle error (catches a slipped horn or a badly seated robot)
     2 on_floor    robot on the floor, torque off -> upright-ish, still, joints inside their limits
     3 stand       torque on at the hardware.yaml limit, ramp to the stand pose, hold -> joints track, upright
-    4 walk        policy loop, tilt stop
+    4 walk        policy loop; tilt stop; low-battery stop (voltage read through the servos)
     5 finish      back to stand, operator supports the robot, torque off
 
 Thresholds marked ASSUMPTION are engineering choices for a first run, not measured. STATUS: rehearsed on the
@@ -34,6 +34,12 @@ STILL_GYRO_RAD_S = 0.1  # ASSUMPTION: |mean rate| over MEASURE_S, "nobody is mov
 LIMIT_MARGIN_RAD = 0.1  # ASSUMPTION: a reading this far outside the joint range means a wrong offset
 STAND_MAX_TILT_DEG = 15.0  # ASSUMPTION
 STAND_MAX_JOINT_ERROR_RAD = 0.15  # ASSUMPTION, larger than the emulator's worst case (see tests)
+# battery, read through the servos' voltage register (0.1 V resolution)
+BATTERY_START_MIN_V_PER_CELL = 3.7  # ASSUMPTION: do not start a run on a pack below this (resting)
+BATTERY_WALK_MIN_V_PER_CELL = 3.3  # ASSUMPTION: stop when the loaded voltage stays below this
+BATTERY_LOW_READS = 3  # consecutive low readings before stopping (load sag is brief)
+BATTERY_READ_EVERY = 25  # control steps between voltage reads while walking (one servo each time)
+BATTERY_MAX_SPREAD_V = 0.5  # ASSUMPTION: servos disagree more than this = a bad power connection
 SETTLE_MAX_S = 5.0  # ASSUMPTION: not at rest by then = someone is holding or moving it
 MEASURE_S = 0.5
 STILL_JOINT_RAD = 0.02  # ASSUMPTION: ~13 encoder ticks in MEASURE_S
@@ -101,6 +107,44 @@ class BringupResult:
     @property
     def ok(self) -> bool:
         return self.stopped == "completed"
+
+
+def battery_limits(robot) -> dict | None:
+    """Voltage limits from the robot's battery (electrical.yaml -> catalog) and actuator rating."""
+    from .catalog import load_catalog
+
+    item = (robot.electrical or {}).get("battery")
+    if not item:
+        return None
+    cat = load_catalog()
+    cells = cat[item].data["electrical"]["cells"]
+    return {
+        "cells": cells,
+        "start_min": BATTERY_START_MIN_V_PER_CELL * cells,
+        "walk_min": BATTERY_WALK_MIN_V_PER_CELL * cells,
+        "servo_max": cat[robot.joints[0].actuator].get("electrical.voltage_max"),
+    }
+
+
+class BatteryMonitor:
+    """Reads one servo's voltage every BATTERY_READ_EVERY steps (rotating), returns a stop reason when the
+    voltage stays below the walking minimum for BATTERY_LOW_READS readings."""
+
+    def __init__(self, bus, walk_min: float):
+        self.bus, self.walk_min = bus, walk_min
+        self.ids = [j.id for j in bus.joints.values()]
+        self.low = 0
+        self.readings: list[float] = []
+
+    def __call__(self, k: int) -> str | None:
+        if k % BATTERY_READ_EVERY:
+            return None
+        v = self.bus.read_voltage(self.ids[(k // BATTERY_READ_EVERY) % len(self.ids)])
+        self.readings.append(v)
+        self.low = self.low + 1 if v < self.walk_min else 0
+        if self.low >= BATTERY_LOW_READS:
+            return f"battery {v:.1f} V < {self.walk_min:.1f} V"
+        return None
 
 
 class _Stop(Exception):
@@ -179,6 +223,24 @@ def guided_run(
         need(not missing, "servos_answer", f"no reply from {missing}")
         imu.read()
         res.checks["imu_reports"] = True
+        lim = battery_limits(robot)
+        monitor = None
+        if lim:
+            v = bus.read_voltages()
+            lo, hi = min(v.values()), max(v.values())
+            res.measured.update(battery_v_min=lo, battery_v_max=hi)
+            need(hi - lo <= BATTERY_MAX_SPREAD_V, "servo_voltages_agree", f"{lo:.1f}..{hi:.1f} V")
+            need(
+                lo >= lim["start_min"],
+                "battery_charged",
+                f"{lo:.1f} V < {lim['start_min']:.1f} V: charge the battery",
+            )
+            need(
+                hi <= lim["servo_max"] + 0.1,
+                "voltage_within_servo_rating",
+                f"{hi:.1f} V > {lim['servo_max']:.1f} V (catalog)",
+            )
+            monitor = BatteryMonitor(bus, lim["walk_min"])
 
         # 1 jig
         ask(
@@ -254,7 +316,9 @@ def guided_run(
         ask("walk", f"Walk {duration:.0f} s at {command_vx:.2f} m/s. It stops itself above 45 deg of tilt.")
         x0 = ground_truth() if ground_truth else None
         dropped0 = imu.dropped
-        res.walk = walk(bus, imu, clock, ctrl, duration, ground_truth=ground_truth)
+        res.walk = walk(bus, imu, clock, ctrl, duration, ground_truth=ground_truth, monitor=monitor)
+        if monitor is not None and monitor.readings:
+            res.measured["battery_v_walking_min"] = min(monitor.readings)
         res.walk.imu_dropped = imu.dropped - dropped0
         if ground_truth:
             res.x_walk = (tuple(x0), tuple(ground_truth()))

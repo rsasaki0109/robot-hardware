@@ -2,7 +2,9 @@
 """Feetech STS/SMS serial-bus servo protocol (Dynamixel-1.0-style framing), pure Python.
 
 Packet: 0xFF 0xFF ID LEN INSTR PARAM... CHECKSUM, LEN = len(params) + 2, CHECKSUM = ~(ID+LEN+INSTR+sum(params)) & 0xFF.
-Register addresses follow the STS3215 memory table as published by the vendor SDK.
+Register addresses and units: Waveshare "ST3215 memory register map" (STS3215 memory table V3.7,
+https://files.waveshare.com/upload/2/27/ST3215%20memory%20register%20map-EN.xls), cross-checked against the
+vendor SDK constants (github.com/ftservo/FTServo_Python, scservo_sdk/sms_sts.py) where it defines them.
 
 STATUS: UNVERIFIED on hardware. Unit-tested against the protocol definition only.
 """
@@ -23,6 +25,8 @@ ADDR_ACC = 41
 ADDR_GOAL_POSITION = 42
 ADDR_TORQUE_LIMIT = 48
 ADDR_PRESENT_POSITION = 56
+ADDR_PRESENT_VOLTAGE = 62  # 1 byte, 0.1 V per unit
+VOLT_PER_UNIT = 0.1
 TICKS_PER_REV = 4096
 CENTER_TICK = 2048
 
@@ -138,6 +142,16 @@ class FeetechBus:
             out[name] = j.from_ticks(params[0] | (params[1] << 8))
             self._last.setdefault(name, out[name])
         return out
+
+    def read_voltage(self, sid: int) -> float:
+        """Supply voltage measured by one servo (V)."""
+        rid, err, params = parse_status(self._txrx(packet(sid, READ, bytes([ADDR_PRESENT_VOLTAGE, 1])), 7))
+        if rid != sid or len(params) != 1:
+            raise OSError(f"bad voltage reply from servo {sid}")
+        return round(params[0] * VOLT_PER_UNIT, 1)
+
+    def read_voltages(self) -> dict[str, float]:
+        return {n: self.read_voltage(j.id) for n, j in self.joints.items()}
 
     def safe_targets(self, q: dict[str, float]) -> dict[str, float]:
         safe = {}

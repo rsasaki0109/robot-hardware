@@ -134,3 +134,49 @@ def test_guided_cli_transcript(setup, capsys):
     assert main(["--out", out_root, "run", "q1", pol, "--emulate", "--guided", "--decline", "stand"]) == 1
     out = capsys.readouterr().out
     assert "[on_jig]" in out and "[stand]" in out and "operator stopped" in out and "[walk]" not in out
+
+
+def _battery(robot, soc, capacity_ah=None, v_full=None):
+    from rhw.hw import emulated_battery
+
+    b = emulated_battery(robot, 0, soc=soc)
+    if capacity_ah is not None:
+        b.capacity_c = capacity_ah * 3600.0
+    if v_full is not None:
+        b.v_full = v_full
+    return b
+
+
+def test_flat_battery_is_refused_before_anything_moves(setup):
+    sess, imu = _session(setup)
+    sess.plant.battery = _battery(setup[1], soc=0.3)  # ~10.7 V resting on a 3S pack
+    op = EmulatedOperator(sess.plant)
+    res = _go(setup, sess, imu, op)
+    assert (
+        res.stage == "preflight" and "battery_charged" in res.stopped and "charge the battery" in res.stopped
+    )
+    assert not op.transcript[:-1] and not any(sess.plant.torque_on.values())
+
+
+def test_overvoltage_for_the_servo_is_refused(setup):
+    sess, imu = _session(setup)
+    sess.plant.battery = _battery(setup[1], soc=1.0, v_full=13.2)  # above the catalog servo rating
+    res = _go(setup, sess, imu, EmulatedOperator(sess.plant))
+    assert "voltage_within_servo_rating" in res.stopped
+
+
+def test_battery_running_down_while_walking_stops_the_robot(setup):
+    sess, imu = _session(setup)
+    # charged enough to start, but a tiny capacity so the walk drains it below 3.3 V/cell
+    sess.plant.battery = _battery(setup[1], soc=0.5, capacity_ah=0.004)
+    res = _go(setup, sess, imu, EmulatedOperator(sess.plant), duration=10.0)
+    assert res.stage == "walk" and "battery" in res.stopped and "torque disabled" in res.stopped
+    assert 0 < res.walk.steps < 500
+    assert not any(sess.plant.torque_on.values())
+
+
+def test_voltage_register_on_the_emulated_bus(setup):
+    sess, _ = _session(setup)
+    sess.plant.battery = _battery(setup[1], soc=1.0)
+    v = sess.bus.read_voltages()
+    assert len(v) == 12 and all(abs(x - 12.6) <= 0.11 for x in v.values())  # 0.1 V resolution, idle sag

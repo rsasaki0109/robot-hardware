@@ -134,7 +134,17 @@ def cmd_hw_scan(a) -> int:
     robot, _, sess = _session(a)
     found = scan(sess.bus, range(1, a.max_id + 1))
     expected = sorted(j.id for j in sess.bus.joints.values())
-    print(json.dumps({"found": found, "expected": expected, "missing": sorted(set(expected) - set(found))}))
+    volts = {i: sess.bus.read_voltage(i) for i in found}  # supply voltage as each servo measures it
+    print(
+        json.dumps(
+            {
+                "found": found,
+                "expected": expected,
+                "missing": sorted(set(expected) - set(found)),
+                "voltage_v": volts,
+            }
+        )
+    )
     return 0 if set(expected) <= set(found) else 1
 
 

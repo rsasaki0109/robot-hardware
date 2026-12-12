@@ -113,9 +113,10 @@ def walk(
     max_tilt_deg: float = 45.0,
     ground_truth=None,
     res: RunResult | None = None,
+    monitor=None,
 ) -> RunResult:
-    """The policy loop at the policy's control rate. Tilt beyond ``max_tilt_deg`` disables torque.
-    Exceptions propagate (the caller disables torque)."""
+    """The policy loop at the policy's control rate. Tilt beyond ``max_tilt_deg``, or a reason returned by
+    ``monitor(step)`` (e.g. low battery), disables torque. Exceptions propagate (the caller disables torque)."""
     res = res or RunResult()
     dt = ctrl.dt
     t1 = clock.now()
@@ -126,6 +127,11 @@ def walk(
         res.max_tilt_deg = max(res.max_tilt_deg, tilt)
         if tilt > max_tilt_deg:
             res.stopped = f"tilt {tilt:.0f} deg > {max_tilt_deg:.0f}: torque disabled"
+            bus.set_torque(False)
+            break
+        reason = monitor(k) if monitor is not None else None
+        if reason:
+            res.stopped = f"{reason}: torque disabled"
             bus.set_torque(False)
             break
         heading = imu.heading() if getattr(ctrl, "observe_heading", False) else None

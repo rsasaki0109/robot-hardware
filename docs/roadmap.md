@@ -38,6 +38,8 @@
 - [ ] **(実機)** BNO085 の H_INTN を Pi の GPIO に配線し、`hardware.yaml` の `imu.int_gpio` を決める。`rhw hw imu q1` で軸の向きと取付誤差を確かめる
 - [x] 実機用の立ち上げ手順（`rhw.bringup`、`rhw run ... --i-understand-this-moves-hardware`）: 人が各段階を確認する対話式の手順。
   実機と同じ手順をエミュレータで操作者ごと再現し（`--emulate --guided`）、ゲートもこの手順で実行する。実機では未実行
+- [x] 電池の電圧監視: サーボの電圧レジスタ（アドレス 62、0.1 V 単位。Waveshare のメモリ表 V3.7 で確認）を読み、
+  立ち上げ時（充電不足、サーボの定格超過、サーボ間の電圧差）と歩行中（低電圧が続く）に止める。エミュレータに電池モデルを追加
 - [ ] **(実機)** Q1 の初回歩行: `rhw hw imu` で IMU を確認したあと、`rhw run` の対話式手順で行う
 - [x] より強い学習: CPU の PPO と MLP ポリシー（`rhw rl train --algo ppo`、約 20 分）。エミュレータのゲートを初めて通過した（`robots/q1/policies/ppo_walk.json`）
 - [x] まっすぐ歩く能力: IMU の相対ヨー（BNO085 の game rotation vector を想定、ドリフトはランダム化）を観測に加え、横ずれをトロットの約 4 分の 1 にした。ゲートに横ずれの条件を追加

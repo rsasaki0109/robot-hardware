@@ -105,7 +105,7 @@ rhw check q1                      # 同定済みゲインで Q1 の sim チェ�
 
 ## 6. Q1 をポリシーで歩かせる（未実行の手順）
 
-1. 前提: §5 の校正（`rhw hw calibrate q1 --pose calib --write`）と IMU の確認が済んでいること。
+1. 前提: 電池を満充電にする（3.7 V/セル未満だと始まらない）。§5 の校正（`rhw hw calibrate q1 --pose calib --write`）と IMU の確認が済んでいること。
 2. エミュレータで手順を確認する: `rhw run q1 robots/q1/policies/ppo_walk.json --emulate --guided`
 3. 前方 2 m を空け、ループキー（電源スイッチ）を手の届く位置に置く。
 4. `rhw run q1 robots/q1/policies/ppo_walk.json --i-understand-this-moves-hardware` を実行し、表示に従う。

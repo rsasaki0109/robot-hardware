@@ -54,6 +54,28 @@ def hidden_truth(robot, seed: int = 0) -> tuple[ServoParams, dict[str, float]]:
     return p, offsets
 
 
+def emulated_battery(robot, seed: int, soc: float | None = None):
+    """Hidden state of charge (60-100 %) of the robot's battery (electrical.yaml), or None if it has none."""
+    from .catalog import load_catalog
+    from .drivers.emulator import EmulatedBattery
+
+    item = (robot.electrical or {}).get("battery")
+    if not item:
+        return None
+    cat = load_catalog()
+    b = cat[item]
+    a = cat[robot.joints[0].actuator]
+    if soc is None:
+        soc = float(np.random.default_rng(seed + 11).uniform(0.6, 1.0))
+    servo = {
+        "idle_current": a.get("electrical.idle_current"),
+        "stall_current": a.get("electrical.stall_current"),
+        "stall_torque": a.get("performance.stall_torque"),
+    }
+    e = b.data["electrical"]
+    return EmulatedBattery(e["cells"], e["voltage_max"], e["capacity_ah"], soc, servo, len(robot.joints))
+
+
 def open_session(
     robot, build_dir: Path, emulate: bool, port: str | None = None, seed: int = 0, keyframe: str | None = None
 ) -> Session:
@@ -69,6 +91,7 @@ def open_session(
     phys = {j.id: ft.JointMap(j.id, j.sign, j.offset + offset_err[n]) for n, j in joints.items()}
     names = {j.id: n for n, j in joints.items()}
     plant = EmulatedPlant(Path(build_dir) / "scene.xml", truth, phys, names, keyframe=keyframe)
+    plant.battery = emulated_battery(robot, seed)
     return Session(ft.FeetechBus(EmulatedPort(plant), joints, limits, max_step), SimClock(plant), True, plant)
 
 

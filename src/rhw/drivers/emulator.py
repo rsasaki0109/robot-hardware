@@ -30,6 +30,38 @@ from . import bno08x as bno
 from . import feetech as ft
 
 
+class EmulatedBattery:
+    """Battery seen through the servos' voltage register. A crude emulator model, every number an ASSUMPTION
+    except where noted: open-circuit voltage linear in state of charge from 3.3 V/cell (empty) to the catalog
+    full-charge voltage; internal resistance 0.05 ohm; current = idle + stall current x |torque| / stall torque
+    per servo (catalog idle/stall values). Exists to exercise the monitoring code, not to predict run time."""
+
+    EMPTY_V_PER_CELL = 3.3
+    R_INT = 0.05
+
+    def __init__(self, cells: int, v_full: float, capacity_ah: float, soc: float, servo: dict, n_servos: int):
+        self.cells, self.v_full, self.capacity_c = cells, v_full, capacity_ah * 3600.0
+        self.soc = float(soc)
+        self.idle, self.stall_a, self.stall_nm = (
+            servo["idle_current"],
+            servo["stall_current"],
+            servo["stall_torque"],
+        )
+        self.n = n_servos
+        self.current = self.n * self.idle
+
+    def ocv(self) -> float:
+        lo = self.EMPTY_V_PER_CELL * self.cells
+        return lo + (self.v_full - lo) * max(0.0, min(1.0, self.soc))
+
+    def step(self, torques: np.ndarray, dt: float) -> None:
+        self.current = self.n * self.idle + self.stall_a * float(np.sum(np.abs(torques))) / self.stall_nm
+        self.soc -= self.current * dt / self.capacity_c
+
+    def terminal_voltage(self) -> float:
+        return self.ocv() - self.R_INT * self.current
+
+
 class SimClock:
     """Clock whose sleep advances the emulated plant (deterministic, faster than real time)."""
 
@@ -75,6 +107,7 @@ class EmulatedPlant:
         self.torque_on = {sid: False for sid in self.act}
         self.goal_hist: dict[int, deque] = {sid: deque() for sid in self.act}
         self.hooks: list = []  # called after every physics step (emulated sensors sample here)
+        self.battery: EmulatedBattery | None = None
         for sid in self.act:
             self.d.ctrl[self.act[sid]] = self.d.qpos[self.qadr[sid]]
         self._apply_torque_state()
@@ -117,12 +150,18 @@ class EmulatedPlant:
             t += int(self.rng.integers(-self.noise, self.noise + 1))
         return int(np.clip(t, 0, ft.TICKS_PER_REV - 1))
 
+    def present_voltage_units(self, sid: int) -> int:
+        v = self.battery.terminal_voltage() if self.battery is not None else 12.0
+        return int(np.clip(round(v / ft.VOLT_PER_UNIT), 0, 255))
+
     def advance_to(self, t: float):
         while self.d.time < t - 1e-12:
             for sid, hist in self.goal_hist.items():
                 while hist and hist[0][0] <= self.d.time - self.delay + 1e-9:  # float: 0.04 > 0.06 - 0.02
                     self.d.ctrl[self.act[sid]] = hist.popleft()[1]
             mujoco.mj_step(self.m, self.d)
+            if self.battery is not None:
+                self.battery.step(self.d.actuator_force, self.m.opt.timestep)
             for h in self.hooks:
                 h()
 
@@ -296,6 +335,8 @@ class EmulatedPort:
             addr, n = params[0], params[1]
             if addr == ft.ADDR_PRESENT_POSITION and n == 2:
                 self._reply(sid, ft.u16(self.plant.present_ticks(sid)))
+            elif addr == ft.ADDR_PRESENT_VOLTAGE and n == 1:
+                self._reply(sid, bytes([self.plant.present_voltage_units(sid)]))
         elif instr == ft.WRITE and sid in self.plant.act:
             self._write_reg(sid, params[0], params[1:])
             self._reply(sid)
