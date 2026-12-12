@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+# Q1 design parameters (millimetres / radians). Edit here, then `rhw build q1`.
+# Everything downstream (CAD, URDF, MJCF, BOM, viewer) is regenerated from this file + robot.py.
+name: q1
+title: "Q1: 12-DoF mini quadruped (FDM printed, serial bus servos)"
+status: UNVERIFIED  # no physical prototype has been built from this revision yet
+actuator: feetech_sts3215_12v
+material: pla
+foot_material: tpu95a
+clearance: 0.3          # servo pocket clearance per side
+body:
+  hip_x: 100.0          # x of roll-servo horn face (= front/rear outer wall)
+  hip_y: 38.0           # |y| of roll-servo shaft
+  height: 50.0
+  wall: 2.4
+  floor: 2.4
+  lid: 3.0
+leg:
+  pitch_offset_y: 35.0  # pitch horn face, lateral offset from roll shaft
+  bracket_t: 4.0
+  thigh_length: 84.0     # >= 84 keeps 2 mm swept clearance to the hip bracket (q1.pitch_sweep_clearance)
+  shank_length: 80.0
+  link_t: 4.0
+  link_width: 16.0
+  foot_radius: 10.0
+limits:                 # rad; "front" values, rear legs are mirrored
+  roll: [-0.6, 0.6]
+  pitch_front: [-1.6, 0.0]  # upper bound + knee max set by `rhw check` interference sweep (foot hits chassis)
+  knee_front: [0.0, 2.0]
+stand:
+  hip_pitch: 0.65       # |thigh angle| from vertical in the nominal standing pose
+  foot_splay: 20.0      # feet moved outward (mm) via hip roll: open-loop trot is unstable without it
+printer:
+  bed: [220.0, 220.0, 220.0]   # conservative: fits Prusa MK4 / Bambu A1 / Ender-3 class
+  min_wall: 1.2

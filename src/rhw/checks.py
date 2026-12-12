@@ -1,0 +1,402 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Design-rule checks. Each check returns machine-readable results so humans, CI and AI agents get
+the same feedback. Status: pass | warn | fail. A `fail` breaks CI."""
+
+from __future__ import annotations
+
+import itertools
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+import numpy as np
+import trimesh
+
+from .build import BuildResult
+from .cadlib import place
+from .geometry import Pose
+from .model import forward_kinematics
+
+
+@dataclass
+class CheckResult:
+    id: str
+    status: str
+    message: str
+    value: Any = None
+    limit: Any = None
+    details: dict = field(default_factory=dict)
+
+    def to_dict(self):
+        return asdict(self)
+
+
+# --------------------------------------------------------------------------------- manufacturing
+def check_printability(res: BuildResult) -> list[CheckResult]:
+    p = res.robot.params.get("printer", {})
+    bed = sorted(p.get("bed", [220, 220, 220]))
+    out = []
+    seen = set()
+    for info in res.printed:
+        if info.geometry_key in seen:
+            continue
+        seen.add(info.geometry_key)
+        dims = sorted(info.bbox_mm)
+        fits = all(d <= b for d, b in zip(dims, bed))
+        if not info.valid_solid:
+            out.append(CheckResult(f"print.{info.geometry_key}.solid", "fail", "B-rep is not a valid solid"))
+        out.append(
+            CheckResult(
+                f"print.{info.geometry_key}.bed",
+                "pass" if fits else "fail",
+                f"bbox {info.bbox_mm} mm {'fits' if fits else 'does NOT fit'} printer bed {p.get('bed')}",
+                value=list(info.bbox_mm),
+                limit=p.get("bed"),
+            )
+        )
+        if not info.watertight:
+            out.append(
+                CheckResult(
+                    f"print.{info.geometry_key}.mesh",
+                    "warn",
+                    "exported STL is not watertight at the current tessellation (slicers usually "
+                    "repair this; mass properties come from the exact B-rep)",
+                )
+            )
+    return out
+
+
+# ------------------------------------------------------------------------------- interference
+def _link_shapes(res: BuildResult) -> dict[str, list]:
+    """mm shapes per link, in the link frame, rebuilt from the model (cheap: cached by build)."""
+    shapes: dict[str, list] = {}
+    cache: dict[str, Any] = {}
+    cat = res.catalog
+    for lk in res.robot.links:
+        lst = []
+        for pp in lk.printed:
+            if pp.geometry_key not in cache:
+                cache[pp.geometry_key] = pp.make()
+            lst.append((pp.geometry_key, cache[pp.geometry_key]))
+        for pp in lk.purchased:
+            item = cat[pp.item]
+            if pp.visual is None and not item.dims:
+                continue
+            key = f"item_{pp.item}"
+            if key not in cache:
+                from .cadlib import box_visual
+
+                cache[key] = pp.visual() if pp.visual is not None else box_visual(item)
+            lst.append((f"{pp.label or key}", place(cache[key], pp.pose)))
+        shapes[lk.name] = lst
+    return shapes
+
+
+def sweep_poses(robot, leg_prefix: str = "FL", n: int = 4) -> list[tuple[str, dict[str, float]]]:
+    poses = [(name, dict(q)) for name, q in robot.poses.items()]
+    stand = robot.poses.get("stand", {})
+    leg_joints = [j for j in robot.topo_joints() if j.name.startswith(leg_prefix)]
+    for j in leg_joints:
+        for bound in ("lower", "upper"):
+            q = dict(stand)
+            q[j.name] = getattr(j, bound)
+            poses.append((f"{j.name}={bound}", q))
+    if len(leg_joints) >= 3:
+        _, jp, jk = leg_joints[:3]
+        for a, b in itertools.product(np.linspace(jp.lower, jp.upper, n), np.linspace(jk.lower, jk.upper, n)):
+            q = dict(stand)
+            q[jp.name], q[jk.name] = float(a), float(b)
+            poses.append((f"grid {jp.name}={a:.2f} {jk.name}={b:.2f}", q))
+    return poses
+
+
+def check_interference(
+    res: BuildResult, min_volume_mm3: float = 5.0, leg_prefix: str = "FL"
+) -> list[CheckResult]:
+    """Exact (B-rep boolean) interference between links over a joint-space sweep of one leg plus all named
+    poses. FCL on tessellated meshes is used as a broad phase. Mating faces (zero-volume contact) pass."""
+    robot = res.robot
+    link_shapes = _link_shapes(res)
+    meshes = {}
+    for ln, lst in link_shapes.items():
+        parts = []
+        for _, s in lst:
+            v, f = s.tessellate(0.5, 0.5)
+            parts.append(
+                trimesh.Trimesh(np.array([[p.X, p.Y, p.Z] for p in v]) * 1e-3, np.array(f), process=False)
+            )
+        meshes[ln] = trimesh.util.concatenate(parts) if parts else None
+    hits: dict[tuple[str, str], dict] = {}
+    checked = 0
+    for pose_name, q in sweep_poses(robot, leg_prefix):
+        frames = forward_kinematics(robot, q)
+        cm = trimesh.collision.CollisionManager()
+        for ln, mesh in meshes.items():
+            if mesh is not None:
+                cm.add_object(ln, mesh, transform=frames[ln].matrix())
+        colliding, names = cm.in_collision_internal(return_names=True)
+        for a, b in sorted(names):
+            if pose_name.startswith(("grid", f"{leg_prefix}_")) and not (
+                a.startswith(leg_prefix) or b.startswith(leg_prefix)
+            ):
+                continue
+            key = tuple(sorted((a, b)))
+            if key in hits:
+                continue
+            checked += 1
+            vol, worst = _brep_overlap(link_shapes[a], frames[a], link_shapes[b], frames[b])
+            if vol > min_volume_mm3:
+                hits[key] = {"pose": pose_name, "volume_mm3": round(vol, 1), "parts": worst}
+    out = [
+        CheckResult(
+            "geom.interference",
+            "fail" if hits else "pass",
+            f"{len(hits)} interfering link pairs (broad-phase candidates checked exactly: {checked})",
+            value=len(hits),
+            limit=0,
+            details={f"{a}|{b}": v for (a, b), v in hits.items()},
+        )
+    ]
+    return out
+
+
+def _bbox_overlap(a, b) -> bool:
+    return (
+        a.min.X <= b.max.X
+        and b.min.X <= a.max.X
+        and a.min.Y <= b.max.Y
+        and b.min.Y <= a.max.Y
+        and a.min.Z <= b.max.Z
+        and b.min.Z <= a.max.Z
+    )
+
+
+def _brep_overlap(shapes_a, pose_a: Pose, shapes_b, pose_b: Pose):
+    total, worst, worst_v = 0.0, None, 0.0
+    for na, sa in shapes_a:
+        wa = place(sa, pose_a)
+        bba = wa.bounding_box()
+        for nb, sb in shapes_b:
+            wb = place(sb, pose_b)
+            if not _bbox_overlap(bba, wb.bounding_box()):
+                continue
+            try:
+                inter = wa & wb
+                v = float(inter.volume) if inter is not None else 0.0
+            except Exception:  # noqa: BLE001 - OCCT booleans can fail on degenerate input
+                v = 0.0
+            total += v
+            if v > worst_v:
+                worst, worst_v = (na, nb), v
+    return total, worst
+
+
+# ----------------------------------------------------------------------------- actuators/power
+def check_torque(
+    res: BuildResult, stand: dict, walk: dict | None = None, margin_required: float = 2.0
+) -> list[CheckResult]:
+    """Static standing torque must be <= continuous torque / margin_required."""
+    out = []
+    worst_ratio, worst_joint = 0.0, None
+    for j in res.robot.joints:
+        if not j.actuator:
+            continue
+        cont = res.catalog[j.actuator].get("performance.continuous_torque")
+        tau = stand["joint_torque_max"].get(j.name, 0.0)
+        r = tau / cont
+        if r > worst_ratio:
+            worst_ratio, worst_joint = r, j.name
+    margin = 1.0 / worst_ratio if worst_ratio > 0 else float("inf")
+    status = "pass" if margin >= margin_required else ("warn" if margin >= 1.0 else "fail")
+    out.append(
+        CheckResult(
+            "act.stand_torque_margin",
+            status,
+            f"standing: continuous-torque margin {margin:.1f}x (worst joint {worst_joint})",
+            value=round(margin, 2),
+            limit=margin_required,
+        )
+    )
+    if walk is not None:
+        sat = []
+        for j in res.robot.joints:
+            if not j.actuator:
+                continue
+            stall = res.catalog[j.actuator].get("performance.stall_torque")
+            if walk["joint_torque_max"].get(j.name, 0.0) >= 0.98 * stall:
+                sat.append(j.name)
+        out.append(
+            CheckResult(
+                "act.walk_saturation",
+                "warn" if sat else "pass",
+                f"open-loop trot: {len(sat)} joints touched the stall-torque limit (transients)",
+                value=len(sat),
+                details={"joints": sat},
+            )
+        )
+    return out
+
+
+def check_power(res: BuildResult) -> list[CheckResult]:
+    e = res.robot.electrical
+    if not e:
+        return [CheckResult("elec.power", "warn", "no electrical.yaml")]
+    cat = res.catalog
+    out = []
+    bat = cat[e["battery"]]
+    vmax = bat.get("electrical.voltage_max")
+    ah, c = bat.get("electrical.capacity_ah"), bat.get("electrical.c_rating")
+    i_bat_max = ah * c
+    rail_currents: dict[str, tuple[float, float]] = {}
+    # downstream (regulated) rails first, so their load can be reflected onto the battery rail
+    order = sorted(e["rails"].items(), key=lambda kv: kv[1]["source"] == "battery")
+    for rail_name, rail in order:
+        if rail["source"] == "battery":
+            v_rail_max = vmax
+        else:
+            v_rail_max = cat[rail["source"]].get("electrical.voltage_out")
+        i_total, i_peak = 0.0, 0.0
+        for load in rail["loads"]:
+            it = cat[load["item"]]
+            qty = load.get("qty", 1)
+            vlim = it.get("electrical.voltage_max") or it.get("electrical.voltage_in_max")
+            if vlim is not None:
+                headroom = (vlim - v_rail_max) / vlim
+                status = "fail" if headroom < 0 else ("warn" if headroom < 0.05 else "pass")
+                out.append(
+                    CheckResult(
+                        f"elec.{rail_name}.{load['item']}.voltage",
+                        status,
+                        f"rail max {v_rail_max} V vs {load['item']} max {vlim} V "
+                        f"(headroom {headroom * 100:.0f}%, catalog value, unverified)",
+                        value=v_rail_max,
+                        limit=vlim,
+                    )
+                )
+            fed = [rn for rn, r in e["rails"].items() if r["source"] == load["item"]]
+            if fed:  # regulator: reflect output power to the input side
+                eff = it.get("electrical.efficiency", 0.85)
+                vout = it.get("electrical.voltage_out")
+                vin = bat.get("electrical.voltage_nominal")
+                t, pk = rail_currents[fed[0]]
+                i_total += qty * t * vout / (vin * eff)
+                i_peak += qty * pk * vout / (vin * eff)
+            elif it.category == "actuator":
+                stall = it.get("electrical.stall_current")
+                i_total += qty * stall * load.get("duty", 0.3)
+                i_peak += qty * stall
+            else:
+                typ = it.get("electrical.current_typical", it.get("electrical.current_max", 0.0))
+                i_total += qty * typ
+                i_peak += qty * it.get("electrical.current_max", typ)
+        rail_currents[rail_name] = (i_total, i_peak)
+        if rail["source"] == "battery":
+            fuse = min((cat[p].get("electrical.rating") for p in rail.get("protection", [])), default=None)
+            status = "pass" if i_total <= min(i_bat_max, fuse or i_bat_max) else "fail"
+            out.append(
+                CheckResult(
+                    f"elec.{rail_name}.current",
+                    status,
+                    f"typical {i_total:.1f} A, all-stall peak {i_peak:.1f} A; battery {i_bat_max:.0f} A, "
+                    f"fuse {fuse} A",
+                    value=round(i_total, 2),
+                    limit=fuse,
+                    details={"peak_all_stall_A": round(i_peak, 1)},
+                )
+            )
+            if fuse and i_peak > fuse:
+                out.append(
+                    CheckResult(
+                        f"elec.{rail_name}.stall_vs_fuse",
+                        "warn",
+                        "simultaneous stall of all actuators would blow the fuse (intended: "
+                        "the fuse is the last line of defence)",
+                        value=round(i_peak, 1),
+                        limit=fuse,
+                    )
+                )
+            hours = ah / max(i_total, 1e-6)
+            out.append(
+                CheckResult(
+                    "elec.runtime",
+                    "pass",
+                    f"estimated runtime {hours * 60:.0f} min at typical load",
+                    value=round(hours * 60, 1),
+                )
+            )
+        else:
+            imax = cat[rail["source"]].get("electrical.current_max")
+            out.append(
+                CheckResult(
+                    f"elec.{rail_name}.current",
+                    "pass" if i_peak <= imax else "fail",
+                    f"peak {i_peak:.2f} A vs regulator {imax} A",
+                    value=round(i_peak, 2),
+                    limit=imax,
+                )
+            )
+    if not any(cat[p].category == "power" for p in e["rails"].get("vbat", {}).get("protection", [])):
+        out.append(CheckResult("elec.protection", "fail", "battery rail has no fuse/switch"))
+    return out
+
+
+def check_bom(bom: dict) -> list[CheckResult]:
+    missing = [r["id"] for r in bom["lines"] if r["unit_usd"] is None or not r["source"]]
+    unverified = [r["id"] for r in bom["lines"] if r["kind"] == "purchased" and not r["verified"]]
+    return [
+        CheckResult(
+            "bom.complete",
+            "fail" if missing else "pass",
+            f"{len(missing)} BOM lines without price/source",
+            value=len(missing),
+            details={"ids": missing},
+        ),
+        CheckResult(
+            "bom.verified",
+            "warn" if unverified else "pass",
+            f"{len(unverified)} purchased items have unverified catalog data",
+            value=len(unverified),
+        ),
+    ]
+
+
+def check_sim(stand: dict, walk: dict | None) -> list[CheckResult]:
+    out = [
+        CheckResult(
+            "sim.stand.height_drop",
+            "pass" if stand["height_drop"] < 0.01 else "fail",
+            f"base sank {stand['height_drop'] * 1000:.1f} mm while standing",
+            value=stand["height_drop"],
+            limit=0.01,
+        ),
+        CheckResult(
+            "sim.stand.tilt",
+            "pass" if stand["max_tilt_deg"] < 3 else "fail",
+            f"max tilt {stand['max_tilt_deg']:.2f} deg while standing",
+            value=stand["max_tilt_deg"],
+            limit=3,
+        ),
+        CheckResult(
+            "sim.stand.contacts",
+            "pass" if not stand["non_foot_contacts"] else "fail",
+            f"{len(stand['non_foot_contacts'])} non-foot contacts while standing",
+            details={"pairs": stand["non_foot_contacts"]},
+        ),
+    ]
+    if walk is not None:
+        ok = not walk["fallen"] and walk["distance_x"] > 0.05
+        out.append(
+            CheckResult(
+                "sim.walk",
+                "pass" if ok else "fail",
+                f"open-loop trot vx={walk['command_vx']}: moved {walk['distance_x']:.2f} m in "
+                f"{walk['duration']} s, max tilt {walk['max_tilt_deg']:.1f} deg",
+                value=walk["distance_x"],
+                details={"fallen": walk["fallen"]},
+            )
+        )
+    return out
+
+
+def summarize(results: list[CheckResult]) -> dict:
+    counts = {s: sum(r.status == s for r in results) for s in ("pass", "warn", "fail")}
+    return {"ok": counts["fail"] == 0, **counts}

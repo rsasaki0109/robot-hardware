@@ -1,0 +1,74 @@
+# AGENTS.md: working on robot-hardware as an AI coding agent
+
+This file is the canonical guide for AI agents (Claude Code, Codex, Cursor, …) and is also useful
+for humans. `CLAUDE.md` imports it.
+
+## What this repo is
+
+Hardware-as-code for open-source robots. A robot is **Python code (build123d) plus a parameter YAML
+file**. Every other artifact is generated, and every design change gets machine-readable feedback:
+
+```
+robots/<name>/params.yaml + robot.py + catalog/*.yaml
+      │  rhw build <name>
+      ▼
+build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  scene.xml
+               bom.{csv,md,json}  robot.json (viewer)  ros2/  isaaclab_cfg.py
+               report.json  ← read this
+```
+
+## Golden rules
+
+1. **Never hand-edit anything under `build/` or `site/`.** Change `params.yaml`, `robot.py`,
+   `catalog/` or `src/rhw/`, then regenerate.
+2. **Close the loop.** After a design change, run `rhw build <robot>` (or `rhw check <robot>`) and read
+   `build/<robot>/report.json`. A change is not done while a check you affected says `fail`.
+3. **Do not weaken a check to make it pass.** You may change the design, or fix a check that is
+   demonstrably wrong (and explain why in the commit). Joint limits, clearances and margins come from
+   checks. They are not arbitrary.
+4. **Honesty about verification.** Nothing here has been built yet. Keep `status: UNVERIFIED` and
+   `verified: false` unless a human reports a physical measurement. Never invent datasheet values.
+   Catalog entries need a `sources` entry and a dated price (`as_of`).
+5. **Units.** CAD generators use millimetres. Model poses, URDF and MJCF use SI units (m, kg, rad). Convert
+   explicitly (`MM = 1e-3`).
+6. **Licensing.** `src/`, `tests/` and `viewer/` are Apache-2.0. `robots/` and `catalog/` are
+   CERN-OHL-W-2.0. Docs are CC-BY-4.0. New files are covered by `REUSE.toml` path rules. If you add a
+   new top-level directory, add a rule there. `reuse lint` runs in CI.
+
+## Commands
+
+| Goal | Command |
+|---|---|
+| install | `pip install -e ".[dev]"` |
+| full build + checks (~10 s) | `rhw build q1` |
+| quick iteration (no STEP, no interference sweep) | `rhw build q1 --fast` |
+| strict (exit 1 on fail), as in CI | `rhw check q1` |
+| try a parameter without editing files | `rhw build q1 --set leg.shank_length=90` |
+| explore a design axis | `rhw sweep q1 leg.thigh_length=80,84,88 --interference` |
+| actuator variant | `rhw build q1 --variant xl430` |
+| tests | `pytest -q` (`-m "not slow"` skips CAD/sim) |
+| lint/format | `ruff check . && ruff format .` |
+| browser viewer | `make serve` → http://localhost:8000 |
+
+## Map
+
+- `src/rhw/model.py` defines the robot description data model (links, joints, printed and purchased parts, collisions). This is the
+  single source of truth.
+- `src/rhw/build.py` handles CAD → STEP/STL, plus exact B-rep mass properties.
+- `src/rhw/export/` holds the URDF, MJCF, BOM, viewer JSON, ROS 2 package, Isaac Lab config and electrical diagram exporters.
+- `src/rhw/checks.py` holds the design rules: printability, B-rep interference sweep, power budget, BOM, torque, and sim.
+- `src/rhw/sim.py` runs the MuJoCo stand and walk tests. `src/rhw/control/` has the analytic leg IK and an open-loop trot.
+- `src/rhw/drivers/feetech.py` is the servo bus protocol, with safety clamps (unverified on hardware).
+- `robots/q1/` is the first robot. `robot.py` may define `checks(res)` for robot-specific rules.
+- `catalog/` holds purchased parts and materials. `docs/` holds research, architecture, ADRs and the roadmap.
+
+## Recipes
+
+- **Add a catalog part**: add a YAML entry with `category`, `name`, `mass`, `price{usd,as_of}`,
+  `sources` and `verified: false`. Actuators also need `geometry`, `performance`, `electrical` and `sim` blocks
+  (see `tests/test_catalog.py`).
+- **Swap an actuator**: add `robots/<r>/variants/<v>.yaml` with `actuator: <id>`, build, then fix
+  any failed clearances by changing parameters (see `variants/xl430.yaml`).
+- **New robot**: copy `robots/q1` as a template. `build(params, catalog) -> Robot` is the only required
+  entry point. Add the robot to the `Makefile` and `.github/workflows/ci.yml`.
+- **New check**: add a function to `checks.py` returning `CheckResult`s, call it from `pipeline.py`, and add a test.

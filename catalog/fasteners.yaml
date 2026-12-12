@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+# Fasteners: ISO metric. Prices are per piece, assuming assortment-box pricing.
+m2_self_tapping_6:
+  category: fastener
+  name: M2 x 6 self-tapping pan head screw (plastic)
+  mass: 0.0003
+  price: {usd: 0.03, as_of: "2026-12"}
+  sources: ["generic"]
+  verified: false
+m2_5x6_screw:
+  category: fastener
+  name: M2.5 x 6 socket head cap screw
+  mass: 0.0004
+  price: {usd: 0.04, as_of: "2026-12"}
+  sources: ["generic"]
+  verified: false
+m2_5_standoff_10:
+  category: fastener
+  name: M2.5 x 10 female-male standoff (nylon or brass)
+  mass: 0.001
+  price: {usd: 0.08, as_of: "2026-12"}
+  sources: ["generic"]
+  verified: false
+m3x8_screw:
+  category: fastener
+  name: M3 x 8 socket head cap screw (ISO 4762)
+  mass: 0.0009
+  price: {usd: 0.05, as_of: "2026-12"}
+  sources: ["generic"]
+  verified: false
+m3_heat_set_insert:
+  category: fastener
+  name: M3 brass heat-set insert, 4.0 mm OD x 5 mm
+  mass: 0.0005
+  price: {usd: 0.06, as_of: "2026-12"}
+  sources: ["generic"]
+  verified: false

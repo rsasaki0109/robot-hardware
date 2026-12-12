@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+# density: solid material [kg/m^3]. effective_fill: rough mass fraction of a typical FDM print
+# (perimeters + ~30-40% infill) relative to solid. These are ESTIMATES used for mass budgets,
+# inertia and filament cost. Weigh your prints and update.
+pla:
+  name: PLA (FDM)
+  density: 1240
+  effective_fill: 0.65
+  price_per_kg_usd: 20
+  color: [0.93, 0.93, 0.95, 1.0]
+  process: fdm
+petg:
+  name: PETG (FDM)
+  density: 1270
+  effective_fill: 0.65
+  price_per_kg_usd: 22
+  color: [0.20, 0.45, 0.85, 1.0]
+  process: fdm
+tpu95a:
+  name: TPU 95A (FDM)
+  density: 1210
+  effective_fill: 0.9
+  price_per_kg_usd: 35
+  color: [0.15, 0.15, 0.15, 1.0]
+  process: fdm

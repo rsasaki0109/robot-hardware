@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rhw"
+version = "0.1.0"
+description = "robot-hardware: hardware-as-code toolkit for open-source robots (parametric CAD -> URDF/MJCF/BOM/viewer, with checks)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+dependencies = [
+  "build123d>=0.9",
+  "trimesh>=4.0",
+  "numpy>=1.26",
+  "pyyaml>=6.0",
+  "mujoco>=3.2",
+  "python-fcl>=0.7",  # trimesh collision manager (interference broad phase)
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6", "yourdfpy>=0.0.56", "reuse>=4"]
+hw = ["pyserial>=3.5"]
+
+[project.scripts]
+rhw = "rhw.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E741", "E501", "B905"]  # long string literals are allowed; formatter handles code
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: CAD build + simulation (seconds to a minute)"]

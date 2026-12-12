@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>robot-hardware viewer</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    { "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    } }
+  </script>
+</head>
+<body>
+  <header>
+    <strong>robot-hardware</strong>
+    <select id="robot-select" aria-label="robot"></select>
+    <span id="title"></span>
+    <span id="status" class="badge"></span>
+  </header>
+  <main>
+    <div id="canvas-wrap"><canvas id="c"></canvas>
+      <div id="overlay">drag: rotate · scroll: zoom · right-drag: pan</div>
+    </div>
+    <aside>
+      <section>
+        <h2>Pose</h2>
+        <div id="pose-buttons"></div>
+        <label><input type="checkbox" id="show-purchased" checked> purchased parts</label>
+        <label><input type="checkbox" id="show-printed" checked> printed parts</label>
+        <div id="joints"></div>
+      </section>
+      <section>
+        <h2>Cost &amp; mass</h2>
+        <div id="cost"></div>
+      </section>
+      <section>
+        <h2>Checks</h2>
+        <div id="checks"></div>
+      </section>
+      <section>
+        <h2>Bill of materials</h2>
+        <div id="bom"></div>
+      </section>
+      <section>
+        <h2>Downloads</h2>
+        <div id="downloads"></div>
+      </section>
+    </aside>
+  </main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

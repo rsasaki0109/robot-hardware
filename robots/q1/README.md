@@ -1,0 +1,46 @@
+# Q1: 12-DoF mini quadruped
+
+> **Status: UNVERIFIED (L1 Sim).** Not yet printed or assembled. See [SAFETY.md](../../SAFETY.md).
+
+| | |
+|---|---|
+| DoF | 12 (hip roll, hip pitch, knee × 4) |
+| Actuators | Feetech STS3215 (12 V), serial bus. Variant: Dynamixel XL430 (`--variant xl430`) |
+| Structure | FDM PLA (legs and body), TPU feet. Every part fits a 220 mm build volume |
+| Compute / sensors | Raspberry Pi 5, BNO085 IMU |
+| Power | 3S LiPo 1300 mAh, 15 A fuse, main switch / XT30 kill key |
+| Mass (model) | ~1.29 kg |
+| Parts cost (estimate) | ~$360, excluding shipping, tax and tools |
+| Filament / print time | ~380 g / ~11 h (estimate) |
+
+Run `rhw build q1` and open `build/q1/report.md` for the current numbers. Do not copy them into this
+file: they are regenerated on every build.
+
+## Kinematics
+
+- Hip roll (axis x): servo inside the chassis, horn on the front/rear wall.
+- Hip pitch (axis y): servo in a printed bracket on the roll horn.
+- Knee (axis y): servo at the distal end of the thigh, horn facing inward.
+- Knees point outward (front knees forward, rear knees backward). This avoids leg-body collisions.
+- The standing pose splays the feet 20 mm outward for lateral stability.
+
+Joint limits come from the interference sweep (`geom.interference`). Do not widen them without
+re-running `rhw check q1`.
+
+## Known gaps (must be resolved before printing)
+
+- [ ] Servo **mounting hole patterns** are not modelled. Servos sit in clearance pockets and sleeves.
+      Measure a real STS3215, then add screw bosses.
+- [ ] Horn bolt circle and shaft offset are nominal. Verify them against the supplied horn.
+- [ ] Battery retention, cable routing and connector access are not designed.
+- [ ] Printed-part strength has not been evaluated (no FEA). Print orientation is not specified for every part.
+- [ ] The chassis STL has a few tessellation T-junctions. Slicers repair these automatically.
+- [ ] The actuator model (kp, damping, armature) is a guess. A system-identification bench is on the roadmap.
+
+## Files
+
+- `params.yaml`: all design parameters.
+- `robot.py`: geometry, kinematics, parts and robot-specific checks.
+- `electrical.yaml`: power rails and buses. The power checks and `build/q1/electrical.mmd` use it.
+- `hardware.yaml`: servo IDs and calibration (sign/offset), used by `rhw.drivers.feetech`.
+- `variants/xl430.yaml`: actuator swap example.

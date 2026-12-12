@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+# Actuator catalog. Frame convention for `geometry` (mm):
+#   servo frame origin = output-shaft axis on the case top (horn side) surface,
+#   +z = shaft direction (out of the horn), case spans z in [-height, 0],
+#   case centre is at x = -shaft_offset (shaft sits off-centre along +x).
+# ALL NUMBERS ARE NOMINAL VENDOR-LISTING VALUES, NOT MEASURED BY THIS PROJECT (verified: false).
+# `sim` gains are first guesses for MuJoCo position actuators; system identification is on the roadmap.
+
+feetech_sts3215_12v:
+  category: actuator
+  name: Feetech STS3215 serial bus servo, 12 V variant (C018/C047 class)
+  mass: 0.055
+  dims: [45.2, 24.7, 35.0]
+  price: {usd: 18.0, as_of: "2026-12", note: "approx. single-unit retail; frequently out of stock"}
+  sources: ["Feetech official store", "Waveshare", "AliExpress", "Seeed Studio"]
+  verified: false
+  geometry: {length: 45.2, width: 24.7, height: 35.0, shaft_offset: 11.2,
+             horn_diameter: 20.0, horn_thickness: 3.0, horn_bolt_circle: 14.0, horn_bolt_count: 4,
+             horn_bolt_diameter: 2.2}
+  electrical: {voltage_nominal: 12.0, voltage_max: 12.6, stall_current: 2.7, idle_current: 0.15,
+               bus: feetech_scs_ttl_half_duplex}
+  performance: {stall_torque: 2.94, continuous_torque: 0.98, no_load_speed: 4.7, gear_ratio: 345,
+                resolution: 4096}
+  sim: {kp: 20.0, damping: 0.08, armature: 0.008, frictionloss: 0.03}
+  notes: >
+    VERIFY the maximum supply voltage on the datasheet of the exact variant you buy before
+    connecting a fully charged 3S LiPo (12.6 V). Shaft offset and horn pattern are approximate.
+
+dynamixel_xl430_w250:
+  category: actuator
+  name: ROBOTIS Dynamixel XL430-W250-T
+  mass: 0.0572
+  dims: [46.5, 28.5, 34.0]
+  price: {usd: 50.0, as_of: "2026-12", note: "approx. retail"}
+  sources: ["ROBOTIS", "Robotshop"]
+  verified: false
+  geometry: {length: 46.5, width: 28.5, height: 34.0, shaft_offset: 11.5,
+             horn_diameter: 20.0, horn_thickness: 3.0, horn_bolt_circle: 16.0, horn_bolt_count: 4,
+             horn_bolt_diameter: 2.2}
+  electrical: {voltage_nominal: 11.1, voltage_max: 14.8, stall_current: 1.4, idle_current: 0.05,
+               bus: dynamixel_ttl_half_duplex}
+  performance: {stall_torque: 1.4, continuous_torque: 0.5, no_load_speed: 6.0, gear_ratio: 258.5,
+                resolution: 4096}
+  sim: {kp: 12.0, damping: 0.06, armature: 0.006, frictionloss: 0.03}
+  notes: "Included to demonstrate actuator swapping; Q1 with this actuator has lower torque margin."
+
+cubemars_ak70_10:
+  category: actuator
+  name: CubeMars AK70-10 quasi-direct-drive actuator (KV100)
+  mass: 0.521
+  dims: [104.0, 104.0, 46.0]
+  price: {usd: 450.0, as_of: "2026-12", note: "approx.; price varies strongly by region"}
+  sources: ["CubeMars official store"]
+  verified: false
+  geometry: {length: 104.0, width: 104.0, height: 46.0, shaft_offset: 0.0,
+             horn_diameter: 50.0, horn_thickness: 5.0, horn_bolt_circle: 40.0, horn_bolt_count: 8,
+             horn_bolt_diameter: 3.2}
+  electrical: {voltage_nominal: 24.0, voltage_max: 48.0, stall_current: 30.0, idle_current: 0.3,
+               bus: can_mit_mode}
+  performance: {stall_torque: 24.8, continuous_torque: 8.3, no_load_speed: 32.0, gear_ratio: 10,
+                resolution: 16384}
+  sim: {kp: 40.0, damping: 1.0, armature: 0.02, frictionloss: 0.1}
+  notes: "Used by MEVIUS. Not used by any robot in this repo yet (roadmap: QDD leg module)."

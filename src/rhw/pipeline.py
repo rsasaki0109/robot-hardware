@@ -1,0 +1,131 @@
+# SPDX-License-Identifier: Apache-2.0
+"""End-to-end pipeline: params -> CAD -> exports -> simulation -> checks -> report.
+
+The report (build/<robot>/report.json) is the primary feedback signal for humans, CI and AI agents.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+from . import checks as C
+from .build import build_robot
+from .catalog import REPO_ROOT, load_catalog
+from .export.bom import bom_csv, bom_markdown, make_bom
+from .export.electrical import mermaid
+from .export.isaaclab import isaaclab_cfg
+from .export.mjcf import scene_xml, to_mjcf
+from .export.ros2 import write_ros2_package
+from .export.urdf import to_urdf
+from .export.viewer import viewer_json
+from .robots import load_robot, robot_module
+
+DEFAULT_OUT = REPO_ROOT / "build"
+
+
+def run(
+    name: str,
+    variant: str | None = None,
+    overrides: dict[str, Any] | None = None,
+    out_root: Path | str = DEFAULT_OUT,
+    step: bool = True,
+    sim: bool = True,
+    interference: bool = True,
+    ros2: bool = True,
+) -> dict:
+    t0 = time.perf_counter()
+    cat = load_catalog()
+    robot = load_robot(name, variant, overrides, cat)
+    out = Path(out_root) / robot.name
+    res = build_robot(robot, out, cat, step=step, assembly_step=step)
+
+    (out / f"{robot.name}.urdf").write_text(to_urdf(res, mesh_prefix=""))
+    (out / f"{robot.name}.xml").write_text(to_mjcf(res))
+    (out / "scene.xml").write_text(scene_xml(f"{robot.name}.xml", robot.name))
+    (out / "isaaclab_cfg.py").write_text(isaaclab_cfg(res))
+    if ros2:
+        write_ros2_package(res, out / "ros2")
+    bom = make_bom(res)
+    (out / "bom.json").write_text(json.dumps(bom, indent=2))
+    (out / "bom.csv").write_text(bom_csv(bom))
+    (out / "bom.md").write_text(bom_markdown(bom))
+    (out / "robot.json").write_text(json.dumps(viewer_json(res), indent=1))
+    if robot.electrical:
+        (out / "electrical.mmd").write_text(mermaid(robot.electrical, cat))
+
+    results: list[C.CheckResult] = []
+    results += C.check_printability(res)
+    results += C.check_bom(bom)
+    results += C.check_power(res)
+    if interference:
+        results += C.check_interference(res)
+    custom = getattr(robot_module(robot.meta["design"]), "checks", None)
+    if custom:
+        results += custom(res)
+    stand = walk = None
+    if sim:
+        from .sim import load_scene, stand_test, walk_test
+
+        model = load_scene(out)
+        stand = stand_test(model, robot)
+        if robot.meta.get("legs"):
+            walk = walk_test(model, robot, vx=0.15)
+        results += C.check_sim(stand, walk)
+        results += C.check_torque(res, stand, walk)
+
+    report = {
+        "robot": robot.name,
+        "design": robot.meta.get("design"),
+        "variant": variant,
+        "overrides": overrides or {},
+        "status": robot.meta.get("status"),
+        "summary": C.summarize(results),
+        "metrics": {
+            "total_mass_kg": round(res.total_mass, 4),
+            "cost_usd": bom["summary"]["total_usd"],
+            "filament_g": bom["summary"]["filament_g"],
+            "print_hours_est": bom["summary"]["print_hours_est"],
+            "dof": len(robot.joints),
+            "body_size_mm": robot.meta.get("body_size_mm"),
+            "stand_height_m": round(stand["z_final"], 4) if stand else None,
+            "stand_torque_max_nm": round(max(stand["joint_torque_max"].values()), 3) if stand else None,
+            "walk_mean_vx": round(walk["mean_vx"], 3) if walk else None,
+        },
+        "links": {
+            k: {"mass_kg": round(v.mass, 5), "com_m": [round(x, 5) for x in v.com]}
+            for k, v in res.props.items()
+        },
+        "checks": [r.to_dict() for r in results],
+        "timings_s": {
+            **{k: round(v, 2) for k, v in res.timings.items()},
+            "pipeline": round(time.perf_counter() - t0, 2),
+        },
+        "disclaimer": "Generated from an UNVERIFIED design. Simulation and checks validate the model only; they do "
+        "not establish manufacturability or safety of the physical robot.",
+    }
+    (out / "report.json").write_text(json.dumps(report, indent=2, default=float))
+    (out / "report.md").write_text(report_markdown(report))
+    return report
+
+
+def report_markdown(rep: dict) -> str:
+    s, m = rep["summary"], rep["metrics"]
+    icon = {"pass": "✅", "warn": "⚠️", "fail": "❌"}
+    out = [
+        f"# Design report: {rep['robot']}",
+        "",
+        f"> **Status: {rep['status']}.** {rep['disclaimer']}",
+        "",
+        f"Checks: {s['pass']} pass · {s['warn']} warn · {s['fail']} fail",
+        "",
+        "| Metric | Value |",
+        "|---|---|",
+    ]
+    out += [f"| {k} | {v} |" for k, v in m.items()]
+    out += ["", "| | Check | Result |", "|---|---|---|"]
+    for c in rep["checks"]:
+        out.append(f"| {icon[c['status']]} | `{c['id']}` | {c['message']} |")
+    return "\n".join(out) + "\n"

@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+# Q1 with ROBOTIS Dynamixel XL430-W250 actuators. Every bracket and pocket is regenerated from the
+# actuator's catalog geometry; only this override is needed.
+actuator: dynamixel_xl430_w250
+leg:
+  thigh_length: 90.0     # larger servo needs a longer thigh (found by interference check + `rhw sweep`)

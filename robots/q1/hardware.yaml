@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+# Mapping from model joints to physical servos. `sign` and `offset` (rad) must be CALIBRATED on
+# the real robot: offset = model angle at which the servo reads its centre position (2048).
+bus: feetech
+port: /dev/ttyACM0
+baudrate: 1000000
+safety:
+  max_goal_step: 0.15     # rad per command, rate limit applied by the driver
+  torque_limit: 0.6       # fraction of max torque written to servos at startup (0..1)
+joints:
+  FL_roll:  {id: 1,  sign: 1,  offset: 0.0}
+  FL_pitch: {id: 2,  sign: 1,  offset: 0.0}
+  FL_knee:  {id: 3,  sign: 1,  offset: 0.0}
+  FR_roll:  {id: 4,  sign: 1,  offset: 0.0}
+  FR_pitch: {id: 5,  sign: -1, offset: 0.0}
+  FR_knee:  {id: 6,  sign: -1, offset: 0.0}
+  RL_roll:  {id: 7,  sign: 1,  offset: 0.0}
+  RL_pitch: {id: 8,  sign: 1,  offset: 0.0}
+  RL_knee:  {id: 9,  sign: 1,  offset: 0.0}
+  RR_roll:  {id: 10, sign: 1,  offset: 0.0}
+  RR_pitch: {id: 11, sign: -1, offset: 0.0}
+  RR_knee:  {id: 12, sign: -1, offset: 0.0}

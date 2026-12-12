@@ -1,0 +1,174 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Robot description data model: the single source of truth from which every artifact
+(CAD exports, URDF, MJCF, BOM, viewer data, reports) is generated.
+
+Units: model-level poses are in metres/radians. CAD generators work in millimetres
+(build123d convention) and are converted at export time.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+
+from .geometry import Pose
+
+
+@dataclass
+class PrintedPart:
+    """A part manufactured by the builder (3D printed today; CNC/sheet metal later).
+
+    ``make`` returns a build123d solid in the *link frame* in millimetres.
+    ``geometry_key`` identifies a distinct geometry (mirrored variants have different keys);
+    ``name`` groups variants of the same design in the BOM.
+    """
+
+    name: str
+    geometry_key: str
+    make: Callable[[], Any]
+    material: str = "pla"
+    hardware: dict[str, int] = field(default_factory=dict)
+    notes: str = ""
+
+
+@dataclass
+class PurchasedPart:
+    item: str  # catalog id
+    pose: Pose = field(default_factory=Pose)
+    label: str = ""
+    visual: Callable[[], Any] | None = None  # build123d solid in item frame (mm); None -> dims box
+    rgba: tuple[float, float, float, float] = (0.15, 0.15, 0.17, 1.0)
+
+
+@dataclass
+class Collision:
+    """Primitive collision geometry (MJX/Isaac friendly). Sizes in metres."""
+
+    kind: str  # box | sphere | capsule
+    pose: Pose = field(default_factory=Pose)
+    size: tuple[float, ...] = ()  # box: full extents (x,y,z); sphere: (r,); capsule: (r, length along z)
+    name: str = ""
+    friction: float | None = None
+
+
+@dataclass
+class Link:
+    name: str
+    printed: list[PrintedPart] = field(default_factory=list)
+    purchased: list[PurchasedPart] = field(default_factory=list)
+    collisions: list[Collision] = field(default_factory=list)
+    sites: dict[str, np.ndarray] = field(default_factory=dict)
+
+
+@dataclass
+class Joint:
+    name: str
+    parent: str
+    child: str
+    origin: Pose
+    axis: tuple[float, float, float]
+    lower: float
+    upper: float
+    actuator: str | None = None  # catalog id of the actuator driving this joint
+
+
+@dataclass
+class Robot:
+    name: str
+    root: str
+    links: list[Link]
+    joints: list[Joint]
+    params: dict[str, Any]
+    poses: dict[str, dict[str, float]] = field(default_factory=dict)
+    extra_items: dict[str, int] = field(default_factory=dict)  # BOM items not placed in CAD
+    electrical: dict[str, Any] = field(default_factory=dict)
+    meta: dict[str, Any] = field(default_factory=dict)
+
+    def link(self, name: str) -> Link:
+        for lk in self.links:
+            if lk.name == name:
+                return lk
+        raise KeyError(name)
+
+    def joint(self, name: str) -> Joint:
+        for j in self.joints:
+            if j.name == name:
+                return j
+        raise KeyError(name)
+
+    def children(self, link_name: str) -> list[Joint]:
+        return [j for j in self.joints if j.parent == link_name]
+
+    def validate(self) -> None:
+        names = [lk.name for lk in self.links]
+        if len(set(names)) != len(names):
+            raise ValueError("duplicate link names")
+        if self.root not in names:
+            raise ValueError("root link missing")
+        child_of = {}
+        for j in self.joints:
+            if j.parent not in names or j.child not in names:
+                raise ValueError(f"joint {j.name} references unknown link")
+            if j.child in child_of:
+                raise ValueError(f"link {j.child} has two parent joints")
+            child_of[j.child] = j.name
+            if not j.lower < j.upper:
+                raise ValueError(f"joint {j.name}: lower >= upper")
+        unreachable = set(names) - {self.root} - set(child_of)
+        if unreachable:
+            raise ValueError(f"links not connected to the tree: {sorted(unreachable)}")
+        for pose_name, pose in self.poses.items():
+            for jn, q in pose.items():
+                j = self.joint(jn)
+                if not (j.lower <= q <= j.upper):
+                    raise ValueError(f"pose {pose_name}: {jn}={q:.3f} outside [{j.lower:.3f},{j.upper:.3f}]")
+
+    def topo_links(self) -> list[str]:
+        """Links in depth-first order from the root."""
+        order, stack = [], [self.root]
+        while stack:
+            name = stack.pop()
+            order.append(name)
+            stack.extend(reversed([j.child for j in self.children(name)]))
+        return order
+
+    def topo_joints(self) -> list[Joint]:
+        order = self.topo_links()
+        by_child = {j.child: j for j in self.joints}
+        return [by_child[n] for n in order if n in by_child]
+
+
+def forward_kinematics(
+    robot: Robot, q: dict[str, float] | None = None, base: Pose | None = None
+) -> dict[str, Pose]:
+    """World pose of every link frame for joint angles ``q`` (missing joints = 0)."""
+    from .geometry import axis_angle
+
+    q = q or {}
+    frames = {robot.root: base or Pose()}
+    for j in robot.topo_joints():
+        rot = Pose(np.zeros(3), axis_angle(j.axis, q.get(j.name, 0.0)))
+        frames[j.child] = frames[j.parent] @ j.origin @ rot
+    return frames
+
+
+def site_positions(
+    robot: Robot, q: dict[str, float] | None = None, base: Pose | None = None
+) -> dict[str, np.ndarray]:
+    frames = forward_kinematics(robot, q, base)
+    out = {}
+    for lk in robot.links:
+        for name, p in lk.sites.items():
+            out[f"{lk.name}/{name}"] = frames[lk.name].apply(p)
+    return out
+
+
+def standing_height(robot: Robot, pose_name: str = "stand") -> float:
+    """Base height that puts the lowest foot sphere exactly on the ground."""
+    sites = site_positions(robot, robot.poses[pose_name])
+    feet = [p for k, p in sites.items() if k.endswith("/foot")]
+    r = float(robot.meta.get("foot_radius", 0.0))
+    return float(-min(p[2] for p in feet) + r)

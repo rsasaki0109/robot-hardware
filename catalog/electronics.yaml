@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+# Off-the-shelf electronics. Prices are approximate snapshots (verified: false).
+raspberry_pi_5_4gb:
+  category: compute
+  name: Raspberry Pi 5 (4 GB)
+  mass: 0.046
+  dims: [85.0, 56.0, 17.0]
+  price: {usd: 60.0, as_of: "2026-12"}
+  sources: ["Raspberry Pi approved resellers"]
+  verified: false
+  electrical: {voltage_nominal: 5.0, current_typical: 1.5, current_max: 3.0}
+  mounting: {hole_spacing: [58.0, 49.0], hole_diameter: 2.7}
+
+raspberry_pi_active_cooler:
+  category: hardware
+  name: Raspberry Pi 5 Active Cooler
+  mass: 0.020
+  price: {usd: 5.0, as_of: "2026-12"}
+  sources: ["Raspberry Pi approved resellers"]
+  verified: false
+
+bus_servo_adapter:
+  category: electronics
+  name: Serial bus servo driver / USB adapter (Waveshare Bus Servo Adapter (A) or Feetech FE-URT-1 class)
+  mass: 0.012
+  dims: [42.0, 33.0, 12.0]
+  price: {usd: 9.0, as_of: "2026-12"}
+  sources: ["Waveshare", "Feetech"]
+  verified: false
+  electrical: {voltage_nominal: 12.0, current_max: 10.0}
+
+imu_bno085:
+  category: sensor
+  name: BNO085 9-DoF IMU breakout (I2C)
+  mass: 0.003
+  dims: [25.4, 17.8, 4.0]
+  price: {usd: 25.0, as_of: "2026-12"}
+  sources: ["Adafruit", "SparkFun"]
+  verified: false
+  electrical: {voltage_nominal: 3.3, current_typical: 0.02}
+
+buck_5v_5a:
+  category: power
+  name: DC-DC buck converter 6-30 V in -> 5.1 V 5 A out (USB-C PD-less, Pi 5 capable)
+  mass: 0.020
+  dims: [45.0, 25.0, 12.0]
+  price: {usd: 10.0, as_of: "2026-12"}
+  sources: ["Pololu (D36V50F5)", "generic"]
+  verified: false
+  electrical: {voltage_in_max: 30.0, voltage_out: 5.1, current_max: 5.0, efficiency: 0.9}
+
+lipo_3s_1300:
+  category: power
+  name: LiPo battery 3S 1300 mAh, XT30, >= 30C
+  mass: 0.110
+  dims: [72.0, 35.0, 22.0]
+  price: {usd: 20.0, as_of: "2026-12"}
+  sources: ["generic RC hobby suppliers"]
+  verified: false
+  electrical: {cells: 3, voltage_nominal: 11.1, voltage_max: 12.6, capacity_ah: 1.3, c_rating: 30}
+
+blade_fuse_15a:
+  category: power
+  name: Inline mini blade fuse holder + 15 A fuse (>= 16 AWG wiring)
+  mass: 0.008
+  price: {usd: 3.0, as_of: "2026-12"}
+  sources: ["generic automotive"]
+  verified: false
+  electrical: {rating: 15.0}
+
+power_switch_xt30:
+  category: power
+  name: Main power switch rated >= 20 A DC (or XT30 loop key used as a removable kill switch)
+  mass: 0.010
+  price: {usd: 4.0, as_of: "2026-12"}
+  sources: ["generic RC hobby suppliers"]
+  verified: false
+  electrical: {rating: 20.0}

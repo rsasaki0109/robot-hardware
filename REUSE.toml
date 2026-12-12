@@ -1,0 +1,28 @@
+version = 1
+
+# Software: the rhw toolkit, tests, viewer, CI, integration templates
+[[annotations]]
+path = ["src/**", "tests/**", "viewer/**", "integrations/**", ".github/**", "pyproject.toml", "Makefile", ".devcontainer/**", ".claude/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 robot-hardware contributors"
+SPDX-License-Identifier = "Apache-2.0"
+
+# Hardware design sources: robot definitions (code-CAD + parameters) and the component catalog
+[[annotations]]
+path = ["robots/**", "catalog/**", "interfaces/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 robot-hardware contributors"
+SPDX-License-Identifier = "CERN-OHL-W-2.0"
+
+# Documentation
+[[annotations]]
+path = ["docs/**", "README.md", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "LICENSE.md", "SAFETY.md"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 robot-hardware contributors"
+SPDX-License-Identifier = "CC-BY-4.0"
+
+[[annotations]]
+path = [".gitignore", "REUSE.toml"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 robot-hardware contributors"
+SPDX-License-Identifier = "CC0-1.0"
