@@ -81,3 +81,27 @@ def test_cli_refuses_real_hardware(built, tmp_path):
         main(["run", "q1", str(p)])
     with pytest.raises(SystemExit, match="IMU driver"):
         main(["run", "q1", str(p), "--i-understand-this-moves-hardware"])
+
+
+def test_gate_rules():
+    from rhw.runtime import gate
+
+    trot = {"completed": 10, "runs": 10, "vx_tracking_rmse": 0.07, "params_match": True}
+    good = {"completed": 10, "runs": 10, "vx_tracking_rmse": 0.02, "params_match": True}
+    assert gate(good, trot)["pass"]
+    assert not gate({**good, "completed": 9}, trot)["pass"]
+    assert not gate({**good, "vx_tracking_rmse": 0.08}, trot)["pass"]
+    assert not gate({**good, "params_match": False}, trot)["pass"]
+
+
+def test_committed_policy_runs_in_the_runtime(built):
+    """The committed PPO policy (numpy MLP) loads and walks on an emulated robot through the driver stack."""
+    from rhw.catalog import REPO_ROOT
+
+    build_dir, robot, _ = built
+    text = (REPO_ROOT / "robots/q1/policies/ppo_walk.json").read_text()
+    spec = json.loads(text)
+    assert spec["type"] == "mlp_residual" and spec["gate"]["pass"]
+    out = rehearse_once(robot, build_dir, text, seed=3, command_vx=0.15, duration=3.0)
+    assert out["stopped"] == "completed" and out["policy_params_match"]
+    assert out["distance_x_m"] > 0.2

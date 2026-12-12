@@ -22,18 +22,20 @@ import numpy as np
 from .control.gait import TrotGait
 from .control.leg3 import legs_from_robot
 from .model import Robot
-from .rl.ars import LinearPolicy
 from .rl.obs import observation
+from .rl.policy import LinearPolicy, load_policy, params_digest
 
 
 class PolicyController:
     """Measurements in, joint targets out. Holds the only state the policy needs (time, last action, last q)."""
 
     def __init__(self, robot: Robot, policy_json: str, command_vx: float):
-        self.policy, self.spec = LinearPolicy.from_json(policy_json)
+        self.policy, self.spec = load_policy(policy_json)
         names = [j.name for j in robot.joints]
         if sorted(self.spec["actuators"]) != sorted(names):
             raise ValueError(f"policy was trained for joints {self.spec['actuators']}, robot has {names}")
+        trained_on = self.spec.get("params_digest")
+        self.params_match = trained_on is None or trained_on == params_digest(robot.params)
         env = self.spec["env"]
         self.names = list(self.spec["actuators"])
         self.q_nom = np.array(self.spec["q_nominal"])
@@ -178,6 +180,7 @@ def rehearse_once(
         "max_tilt_deg": round(res.max_tilt_deg, 1),
         "torque_limit": tl,
         "command_vx": command_vx,
+        "policy_params_match": ctrl.params_match,
     }
     if log_dir is not None:
         write_log(Path(log_dir) / f"emulated_seed{seed}.csv", res.rows, {"source": "emulator", **summary})
@@ -189,6 +192,7 @@ def _aggregate(runs: list[dict], command_vx: float) -> dict:
     y = np.array([r["lateral_drift_m"] for r in runs])
     return {
         "completed": int(sum(r["stopped"] == "completed" for r in runs)),
+        "params_match": all(r["policy_params_match"] for r in runs),
         "runs": len(runs),
         "mean_vx": round(float(vx.mean()), 3),
         "vx_tracking_rmse": round(float(np.sqrt(np.mean((vx - command_vx) ** 2))), 3),
@@ -208,7 +212,6 @@ def rehearse(
     baseline: bool = False,
 ) -> dict:
     """``rehearse_once`` over several emulated robots; optionally the zero policy (open-loop trot) too."""
-    import json
 
     log_dir = Path(build_dir) / "runs"
     runs = [
@@ -223,12 +226,26 @@ def rehearse(
         "runs": runs,
     }
     if baseline:
-        d = json.loads(policy_json)
-        d["M"] = np.zeros_like(np.array(d["M"])).tolist()
-        zero = json.dumps(d)
+        _, spec = load_policy(policy_json)
+        n = len(spec["actuators"])
+        obs_dim = 7 + 3 * n + 2
+        zero = LinearPolicy.zeros(obs_dim, n).to_json(spec)
         b = [
             rehearse_once(robot, build_dir, zero, s, command_vx, duration, torque_limit, calibrate_on_jig)
             for s in seeds
         ]
         out["open_loop_trot"] = _aggregate(b, command_vx)
+        out["gate"] = gate(out["policy"], out["open_loop_trot"])
     return out
+
+
+def gate(policy: dict, trot: dict) -> dict:
+    """A policy may go to hardware only if, on the emulated robots, it never does worse than the open-loop trot:
+    it completes every run the trot completes and tracks the commanded speed at least as well."""
+    checks = {
+        "trained_on_current_design": policy["params_match"],
+        "completes_all_runs": policy["completed"] == policy["runs"],
+        "no_fewer_completions_than_trot": policy["completed"] >= trot["completed"],
+        "tracks_speed_at_least_as_well": policy["vx_tracking_rmse"] <= trot["vx_tracking_rmse"],
+    }
+    return {"pass": all(checks.values()), **checks}

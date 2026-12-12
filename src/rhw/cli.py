@@ -289,6 +289,23 @@ def cmd_run(a) -> int:
         baseline=a.baseline,
     )
     print(json.dumps(out if len(seeds) > 1 else out["runs"][0], indent=1))
+    if "gate" in out and a.record:  # store the emulator gate result in the policy file itself
+        spec = json.loads(text)
+        spec["gate"] = {
+            **out["gate"],
+            "seeds": seeds,
+            "command_vx": a.vx,
+            "duration_s": a.duration,
+            "policy": out["policy"],
+            "open_loop_trot": out["open_loop_trot"],
+        }
+        Path(a.policy).write_text(json.dumps(spec))
+        print(f"gate result recorded in {a.policy}")
+    if "gate" in out:
+        print(
+            f"gate: {'PASS' if out['gate']['pass'] else 'FAIL'} (emulator only; not evidence about hardware)"
+        )
+        return 0 if out["gate"]["pass"] else 1
     return 0 if out["policy"]["completed"] == len(seeds) else 1
 
 
@@ -303,25 +320,34 @@ def _rl_factory(a):
 def cmd_rl_train(a) -> int:
     import dataclasses
 
-    from .rl.ars import ARSConfig, evaluate, save_policy, train
+    from .rl.ars import ARSConfig, evaluate, save_policy
+    from .rl.policy import LinearPolicy
 
     factory = _rl_factory(a)
     env = factory()  # builds the robot if needed
     print(f"randomization: {env.rand.source}")
-    cfg = ARSConfig(
-        iterations=a.iters,
-        directions=a.directions,
-        top=max(1, a.directions // 2),
-        seed=a.seed,
-        workers=a.workers,
-    )
-    pol, hist = train(factory, cfg)
-    base = evaluate(factory, type(pol).zeros(env.obs_dim, env.act_dim), workers=a.workers)
+    if a.algo == "ppo":
+        from .rl.ppo import PPOConfig
+        from .rl.ppo import train as train_ppo
+
+        cfg = PPOConfig(total_steps=a.steps, seed=a.seed, workers=a.workers)
+        pol, hist = train_ppo(factory, cfg)
+    else:
+        from .rl.ars import train as train_ars
+
+        cfg = ARSConfig(
+            iterations=a.iters,
+            directions=a.directions,
+            top=max(1, a.directions // 2),
+            seed=a.seed,
+            workers=a.workers,
+        )
+        pol, hist = train_ars(factory, cfg)
+    base = evaluate(factory, LinearPolicy.zeros(env.obs_dim, env.act_dim), workers=a.workers)
     ev = evaluate(factory, pol, workers=a.workers)
     out = Path(a.output or Path(a.out) / env.robot.name / "rl" / "policy.json")
-    save_policy(
-        out, pol, env, {"ars": dataclasses.asdict(cfg), "eval": ev, "baseline_eval": base, "history": hist}
-    )
+    save_policy(out, pol, env, {a.algo: dataclasses.asdict(cfg), "eval": ev, "baseline_eval": base})
+    (out.with_suffix(".history.json")).write_text(json.dumps(hist, default=float))
     _print_eval(base, ev)
     print(f"-> {out}")
     return 0
@@ -334,11 +360,12 @@ def _print_eval(base, ev):
 
 
 def cmd_rl_eval(a) -> int:
-    from .rl.ars import LinearPolicy, evaluate
+    from .rl.ars import evaluate
+    from .rl.policy import LinearPolicy, load_policy
 
     factory = _rl_factory(a)
     env = factory()
-    pol, _ = LinearPolicy.from_json(Path(a.policy).read_text())
+    pol, _ = load_policy(Path(a.policy).read_text())
     kw = dict(episodes=a.episodes, command_vx=a.vx, workers=a.workers)
     _print_eval(
         evaluate(factory, LinearPolicy.zeros(env.obs_dim, env.act_dim), **kw), evaluate(factory, pol, **kw)
@@ -433,7 +460,8 @@ def main(argv=None) -> int:
     r.add_argument("--port")
     r.add_argument("--seed", type=int, default=0, help="emulator hidden-truth seed (first)")
     r.add_argument("--seeds", type=int, default=1, help="number of emulated robots (seed, seed+1, ...)")
-    r.add_argument("--baseline", action="store_true", help="also run the open-loop trot (policy = 0)")
+    r.add_argument("--baseline", action="store_true", help="also run the open-loop trot and apply the gate")
+    r.add_argument("--record", action="store_true", help="write the gate result into the policy file")
     r.add_argument("--vx", type=float, default=0.15)
     r.add_argument("--duration", type=float, default=10.0)
     r.add_argument("--torque-limit", type=float, help="fraction of stall torque (default: hardware.yaml)")
@@ -449,7 +477,9 @@ def main(argv=None) -> int:
         f.add_argument("--variant")
         f.add_argument("--workers", type=int, default=0)
         if nm == "train":
-            f.add_argument("--iters", type=int, default=60)
+            f.add_argument("--algo", choices=("ars", "ppo"), default="ars")
+            f.add_argument("--steps", type=int, default=2_000_000, help="PPO environment steps")
+            f.add_argument("--iters", type=int, default=60, help="ARS iterations")
             f.add_argument("--directions", type=int, default=16)
             f.add_argument("--seed", type=int, default=0)
             f.add_argument("-o", "--output")

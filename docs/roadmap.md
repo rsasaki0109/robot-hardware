@@ -34,7 +34,9 @@
 - [ ] 同じタスクを MuJoCo Playground / MJX に移植し、GPU で PPO 学習する（MJCF は MJX 互換）
 - [x] ポリシーのランタイム（`rhw run`、numpy のみでホストを選ばない）: 治具校正 → 床に置く → 起立 → ポリシーの順で動かし、傾きやバスエラーでトルクを切る。現在はエミュレータ上でのみ動作確認
 - [ ] IMU（BNO085）ドライバ。これがないため、`rhw run` は実機での実行を拒否する
-- [ ] より強い学習（PPO、非線形ポリシー）。実機に近い条件では、線形 ARS ポリシーは開ループトロットに勝てていない（下記）
+- [x] より強い学習: CPU の PPO と MLP ポリシー（`rhw rl train --algo ppo`、約 20 分）。エミュレータのゲートを初めて通過した（`robots/q1/policies/ppo_walk.json`）
+- [ ] まっすぐ歩く能力: ポリシーは向き（ヨー）を観測できないため、横ずれはトロットと同程度。BNO085 の相対姿勢（game rotation vector）を観測に加える
+- [ ] MuJoCo Playground / MJX への移植（GPU があれば、より多くの指令方向と地形を扱う）
 - [ ] ros2_control のハードウェアプラグイン
 - [ ] mujoco_wasm によるブラウザ内シミュレーション（viewer の拡張）
 

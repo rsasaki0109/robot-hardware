@@ -47,6 +47,14 @@ print tolerance and clearances (params `calib.*`). It is an UNVERIFIED estimate.
 
 ![Q1 on the calibration jig (viewer)](../../docs/images/q1-calib-jig.png)
 
+## Walking policy
+
+`policies/ppo_walk.json` is a PPO policy (MLP, numpy inference). It is a residual on the open-loop trot.
+On 10 emulated robots (hidden servo parameters, delay, mounting offsets, torque limit 0.6), it passed the
+gate recorded in the file: every robot completed, and speed tracking was better than the trot. Sideways
+drift is about the same as the trot. Simulation and emulation only, UNVERIFIED. If you change
+`params.yaml`, the report shows `policy.ppo_walk` as warn: retrain, then re-run the gate.
+
 ## Files
 
 - `params.yaml`: all design parameters.

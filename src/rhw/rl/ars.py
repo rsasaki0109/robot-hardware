@@ -8,7 +8,6 @@ baseline: GPU training (MuJoCo Playground / Isaac Lab) remains the path for stro
 
 from __future__ import annotations
 
-import json
 import multiprocessing as mp
 import time
 from dataclasses import asdict, dataclass
@@ -17,6 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from .env import LocomotionEnv
+from .policy import LinearPolicy, Policy, params_digest
 
 
 @dataclass
@@ -32,38 +32,7 @@ class ARSConfig:
     eval_episodes: int = 16
 
 
-@dataclass
-class LinearPolicy:
-    M: np.ndarray
-    mu: np.ndarray
-    sd: np.ndarray
-
-    def __call__(self, obs: np.ndarray) -> np.ndarray:
-        return np.clip(self.M @ np.clip((obs - self.mu) / self.sd, -5.0, 5.0), -1.0, 1.0)
-
-    @staticmethod
-    def zeros(obs_dim: int, act_dim: int) -> LinearPolicy:
-        return LinearPolicy(np.zeros((act_dim, obs_dim)), np.zeros(obs_dim), np.ones(obs_dim))
-
-    def to_json(self, meta: dict) -> str:
-        return json.dumps(
-            {
-                "type": "linear_residual",
-                **meta,
-                "M": self.M.tolist(),
-                "mu": self.mu.tolist(),
-                "sd": self.sd.tolist(),
-            }
-        )
-
-    @staticmethod
-    def from_json(text: str) -> tuple[LinearPolicy, dict]:
-        d = json.loads(text)
-        pol = LinearPolicy(np.array(d.pop("M")), np.array(d.pop("mu")), np.array(d.pop("sd")))
-        return pol, d
-
-
-def rollout(env: LocomotionEnv, policy: LinearPolicy, seed: int, command_vx: float | None = None) -> dict:
+def rollout(env: LocomotionEnv, policy: Policy, seed: int, command_vx: float | None = None) -> dict:
     obs, info = env.reset(seed=seed, command_vx=command_vx)
     total, n, s1, s2 = 0.0, 0, np.zeros_like(obs), np.zeros_like(obs)
     vxs = []
@@ -101,8 +70,8 @@ def _init_worker(factory):
 
 
 def _job(args):
-    M, mu, sd, seed, cmd = args
-    return rollout(_ENV, LinearPolicy(M, mu, sd), seed, cmd)
+    policy, seed, cmd = args
+    return rollout(_ENV, policy, seed, cmd)
 
 
 class _Pool:
@@ -138,7 +107,7 @@ def train(factory, cfg: ARSConfig, log=print, init: LinearPolicy | None = None) 
 
     def validate(it):
         nonlocal best, best_score
-        res = pool.map([(pol.M, pol.mu, pol.sd, s, None) for s in val_seeds])
+        res = pool.map([(pol, s, None) for s in val_seeds])
         score = float(np.mean([x["return"] for x in res]))
         falls = float(np.mean([x["fallen"] for x in res]))
         log(
@@ -152,7 +121,7 @@ def train(factory, cfg: ARSConfig, log=print, init: LinearPolicy | None = None) 
 
     try:
         if init is None:  # observation statistics of the baseline gait, before any exploration
-            warm = pool.map([(pol.M, pol.mu, pol.sd, int(s), None) for s in rng.integers(0, 2**31 - 1, 8)])
+            warm = pool.map([(pol, int(s), None) for s in rng.integers(0, 2**31 - 1, 8)])
             n_obs = sum(x["steps"] for x in warm)
             s1, s2 = sum(x["s1"] for x in warm), sum(x["s2"] for x in warm)
             pol.mu = s1 / n_obs
@@ -164,8 +133,8 @@ def train(factory, cfg: ARSConfig, log=print, init: LinearPolicy | None = None) 
             seeds = rng.integers(0, 2**31 - 1, cfg.directions)
             jobs = []
             for dl, sd_ in zip(deltas, seeds):  # same seed for +/-: common random numbers
-                jobs.append((pol.M + cfg.noise * dl, pol.mu, pol.sd, int(sd_), None))
-                jobs.append((pol.M - cfg.noise * dl, pol.mu, pol.sd, int(sd_), None))
+                jobs.append((LinearPolicy(pol.M + cfg.noise * dl, pol.mu, pol.sd), int(sd_), None))
+                jobs.append((LinearPolicy(pol.M - cfg.noise * dl, pol.mu, pol.sd), int(sd_), None))
             res = pool.map(jobs)
             r = np.array([x["return"] for x in res]).reshape(cfg.directions, 2)
             order = np.argsort(-r.max(axis=1))[: cfg.top]
@@ -202,7 +171,7 @@ def train(factory, cfg: ARSConfig, log=print, init: LinearPolicy | None = None) 
 
 def evaluate(
     factory,
-    policy: LinearPolicy,
+    policy: Policy,
     episodes: int = 16,
     command_vx: float = 0.15,
     seed: int = 1000,
@@ -211,7 +180,7 @@ def evaluate(
     """Randomized evaluation at a fixed command; seeds are disjoint from training seeds by convention."""
     pool = _Pool(factory, workers)
     try:
-        res = pool.map([(policy.M, policy.mu, policy.sd, seed + i, command_vx) for i in range(episodes)])
+        res = pool.map([(policy, seed + i, command_vx) for i in range(episodes)])
     finally:
         pool.close()
     vx = np.array([x["mean_vx"] for x in res])
@@ -226,7 +195,7 @@ def evaluate(
     }
 
 
-def save_policy(path: Path, policy: LinearPolicy, env: LocomotionEnv, meta: dict) -> None:
+def save_policy(path: Path, policy: Policy, env: LocomotionEnv, meta: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     spec = {
         "robot": env.robot.name,
@@ -238,6 +207,8 @@ def save_policy(path: Path, policy: LinearPolicy, env: LocomotionEnv, meta: dict
         "(tick-quantized), dq*0.1(n) (finite difference), last_action(n), sin/cos gait phase(2)",
         "action": "residual rad = action_scale * clip(a,-1,1), added to rhw.control.gait.TrotGait targets",
         "status": "UNVERIFIED: trained in simulation only",
+        "params_digest": params_digest(env.robot.params),
+        "variant": env.robot.meta.get("variant"),
         **meta,
     }
     path.write_text(policy.to_json(spec))

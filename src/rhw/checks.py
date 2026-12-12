@@ -569,6 +569,37 @@ def check_fixtures(res: BuildResult, min_volume_mm3: float = 1.0) -> list[CheckR
     return out
 
 
+def check_policies(res: BuildResult) -> list[CheckResult]:
+    """Committed policies (robots/<design>/policies/*.json) must have been trained on the current parameters."""
+    import json
+
+    from .rl.policy import params_digest
+    from .robots import ROBOTS_DIR
+
+    robot = res.robot
+    out = []
+    cur = params_digest(robot.params)
+    for path in sorted((ROBOTS_DIR / robot.meta.get("design", robot.name) / "policies").glob("*.json")):
+        spec = json.loads(path.read_text())
+        if spec.get("variant") != robot.meta.get("variant"):
+            continue
+        ok = spec.get("params_digest") == cur
+        gate = spec.get("gate", {})
+        out.append(
+            CheckResult(
+                f"policy.{path.stem}",
+                "pass" if ok else "warn",
+                (
+                    f"trained on the current design; emulator gate {'PASS' if gate.get('pass') else 'not passed'}"
+                    if ok
+                    else "trained on DIFFERENT parameters: retrain (`rhw rl train`) and re-run the gate"
+                ),
+                details={"trained_on": spec.get("params_digest"), "current": cur},
+            )
+        )
+    return out
+
+
 def summarize(results: list[CheckResult]) -> dict:
     counts = {s: sum(r.status == s for r in results) for s in ("pass", "warn", "fail")}
     return {"ok": counts["fail"] == 0, **counts}

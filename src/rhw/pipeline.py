@@ -63,6 +63,7 @@ def run(
     results += C.check_bom(bom)
     results += C.check_power(res)
     results += C.check_actuator_models(res)
+    results += C.check_policies(res)
     if interference:
         results += C.check_interference(res)
         results += C.check_fixtures(res)

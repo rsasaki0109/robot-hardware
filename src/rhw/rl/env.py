@@ -73,6 +73,7 @@ class EnvConfig:
     period: float = 0.4
     step_height: float = 0.02
     randomize: bool = True
+    settle_s: float = 1.0  # hold the stand pose before the gait starts, as the runtime does after its ramp
     torque_limit: float | None = None  # fraction of stall torque; None = hardware.yaml safety.torque_limit
     max_goal_step: float | None = None  # rad per command, driver rate clamp; None = hardware.yaml
     weights: dict = field(
@@ -153,6 +154,8 @@ class LocomotionEnv:
         self._randomize()
         mujoco.mj_resetDataKeyframe(self.m, self.d, self.key)
         mujoco.mj_forward(self.m, self.d)
+        for _ in range(int(round(self.cfg.settle_s / self.m.opt.timestep))):
+            mujoco.mj_step(self.m, self.d)
         lo, hi = self.cfg.command_vx
         self.cmd = float(self.rng.uniform(lo, hi)) if command_vx is None else float(command_vx)
         self.t = 0.0

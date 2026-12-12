@@ -110,7 +110,7 @@ class EmulatedPlant:
     def advance_to(self, t: float):
         while self.d.time < t - 1e-12:
             for sid, hist in self.goal_hist.items():
-                while hist and hist[0][0] <= self.d.time - self.delay:
+                while hist and hist[0][0] <= self.d.time - self.delay + 1e-9:  # float: 0.04 > 0.06 - 0.02
                     self.d.ctrl[self.act[sid]] = hist.popleft()[1]
             mujoco.mj_step(self.m, self.d)
 
