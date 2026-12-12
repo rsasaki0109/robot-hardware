@@ -183,6 +183,58 @@ def cmd_hw_log(a) -> int:
     return 0
 
 
+def cmd_hw_imu(a) -> int:
+    """Read-only IMU bench check: axes, level error, gyro bias, heading drift. No motion."""
+    import numpy as np
+
+    from .drivers import bno08x as bno
+    from .hw import WallClock, hidden_truth, imu_bench
+    from .robots import load_robot
+    from .runtime import write_log
+
+    robot = load_robot(a.robot)
+    cfg = bno.ImuConfig.from_hardware_yaml(robot.meta["hardware"])
+    build_dir = Path(a.out) / robot.name
+    truth = None
+    if a.emulate:
+        if not (build_dir / "scene.xml").exists():
+            raise SystemExit(f"run `rhw build {a.robot}` first (emulator needs {build_dir}/scene.xml)")
+        from .drivers.emulator import EmulatedBno08x, EmulatedPlant, SimClock
+
+        params, _ = hidden_truth(robot, a.seed)
+        hwj = robot.meta["hardware"]["joints"]
+        plant = EmulatedPlant(
+            build_dir / "scene.xml",
+            params,
+            {j["id"]: None for j in hwj.values()},
+            {j["id"]: n for n, j in hwj.items()},
+            keyframe="stand",
+        )
+        for sid in plant.act:  # emulator only: hold the stand pose so the robot sits still on the floor
+            plant.set_torque_enable(sid, True)
+        dev = EmulatedBno08x(plant, robot.root, mount=cfg.mount, seed=a.seed)
+        clock = SimClock(plant)
+        imu = bno.Bno08x(dev, clock, cfg.mount, cfg.rate_hz)
+        imu.start()
+        truth = {"heading_drift_deg_per_min": round(float(np.degrees(dev.heading_drift) * 60), 3)}
+    else:
+        imu = bno.open_real(cfg, WallClock())
+    summary, rows = imu_bench(imu, imu.clock, a.duration)
+    source = "emulator" if a.emulate else "hardware"
+    out = {"source": source, **summary}
+    if truth:
+        out["emulator_hidden_truth"] = truth
+    print(json.dumps(out, indent=1))
+    log = build_dir / "runs" / f"imu_{source}.csv"
+    write_log(log, rows, {"source": source, "robot": robot.name, **summary})
+    print(f"-> {log}")
+    print(
+        "axis check (hardware): tip the nose down -> gravity x grows positive; roll left side down -> gravity y "
+        "grows positive; turn left (counter-clockwise from above) -> heading increases"
+    )
+    return 0
+
+
 def cmd_sysid_fit(a) -> int:
     import mujoco
 
@@ -266,7 +318,8 @@ def cmd_run(a) -> int:
         if not a.ack:
             raise SystemExit(f"this moves real hardware. Read SAFETY.md, then add {HW_ACK}")
         raise SystemExit(
-            "real hardware is not supported yet: there is no IMU driver (BNO085). Use --emulate. "
+            "real hardware is not supported yet: the IMU driver exists (rhw hw imu) but the guided real "
+            "bring-up (jig calibration, floor placement, confirmations) is not written. Use --emulate. "
             "See docs/roadmap.md (Phase 2)."
         )
     from .robots import load_robot
@@ -438,6 +491,13 @@ def main(argv=None) -> int:
     h.add_argument("-o", "--output", default="bench_log.csv")
     h.add_argument(HW_ACK, dest="ack", action="store_true")
     h.set_defaults(fn=cmd_hw_log)
+
+    h = hw.add_parser("imu", help="read-only IMU bench check (axes, level error, gyro bias, heading drift)")
+    h.add_argument("robot")
+    h.add_argument("--emulate", action="store_true", help="byte-level BNO08x emulator")
+    h.add_argument("--seed", type=int, default=0, help="emulator hidden-truth seed")
+    h.add_argument("--duration", type=float, default=60.0, help="seconds; keep the robot still")
+    h.set_defaults(fn=cmd_hw_imu)
 
     si = sub.add_parser("sysid", help="actuator system identification").add_subparsers(
         dest="sicmd", required=True

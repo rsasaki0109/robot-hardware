@@ -6,15 +6,16 @@ The same code runs against the byte-level bus emulator (CI, rehearsal) and, late
     ->  policy  ->  trot targets + residual  ->  FeetechBus.write_positions
 
 Host-agnostic: numpy only, so a laptop with a USB servo adapter (tethered) or the robot's on-board
-computer can run it. Safety: ramp to the stand pose first, stop and disable torque on excessive tilt or
-bus errors. STATUS: exercised only on the emulator. There is no real IMU driver yet, so the CLI refuses
-real hardware.
+computer can run it. Safety: ramp to the stand pose first, stop and disable torque on excessive tilt, stale
+IMU data or bus errors. STATUS: exercised only on the emulators (servo bus and BNO08x I2C, both byte level).
+The CLI still refuses real hardware: the guided real bring-up (jig, floor, prompts) is not written yet.
 """
 
 from __future__ import annotations
 
 import csv
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -114,6 +115,7 @@ def run(
             bus.write_positions({n: q0[n] + s * (stand[n] - q0[n]) for n in q0})
             clock.sleep_until(t0 + k * dt)
             bus.read_positions()
+            imu.read()  # keep the IMU drained, and fail before walking if it is not reporting
         t1 = clock.now()
         for k in range(int(round(duration / dt))):
             q = bus.read_positions()
@@ -167,8 +169,9 @@ def rehearse_once(
 ) -> dict:
     """Full bring-up on one emulated robot (hidden servo parameters, delay, mounting offsets):
     calibrate on the jig (in memory) -> place on the floor -> ramp to stand -> run the policy."""
+    from .drivers import bno08x as bno
     from .drivers import feetech as ft
-    from .drivers.emulator import EmulatedImu
+    from .drivers.emulator import EmulatedBno08x
     from .hw import calibrate, open_session
 
     sess = open_session(robot, build_dir, emulate=True, seed=seed, keyframe="calib")
@@ -176,14 +179,16 @@ def rehearse_once(
         new = calibrate(sess.bus, robot.poses["calib"])
         sess.bus.joints = {n: ft.JointMap(j.id, j.sign, new[n]) for n, j in sess.bus.joints.items()}
     sess.plant.reset("stand")
-    imu = EmulatedImu(sess.plant, robot.root, seed=seed)
+    cfg = bno.ImuConfig.from_hardware_yaml(robot.meta["hardware"])
+    dev = EmulatedBno08x(sess.plant, robot.root, mount=cfg.mount, seed=seed)
+    imu = bno.Bno08x(dev, sess.clock, cfg.mount, cfg.rate_hz)  # the real driver, on the emulated I2C bytes
+    imu.start()
     ctrl = PolicyController(robot, policy_json, command_vx)
     tl = torque_limit if torque_limit is not None else robot.meta["hardware"]["safety"]["torque_limit"]
-    x0 = imu.base_position()
-    res = run(
-        sess.bus, imu, sess.clock, ctrl, robot.poses["stand"], duration, tl, ground_truth=imu.base_position
-    )
-    x1 = imu.base_position()
+    truth = partial(sess.plant.base_position, robot.root)
+    x0 = truth()
+    res = run(sess.bus, imu, sess.clock, ctrl, robot.poses["stand"], duration, tl, ground_truth=truth)
+    x1 = truth()
     walked = res.steps * ctrl.dt
     summary = {
         "seed": seed,
@@ -196,6 +201,7 @@ def rehearse_once(
         "torque_limit": tl,
         "command_vx": command_vx,
         "policy_params_match": ctrl.params_match,
+        "imu_packets_dropped": imu.dropped,
     }
     if log_dir is not None:
         write_log(Path(log_dir) / f"emulated_seed{seed}.csv", res.rows, {"source": "emulator", **summary})

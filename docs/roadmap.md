@@ -33,10 +33,13 @@
   ドメインランダム化の範囲はカタログから決まる（未同定なら広く、`catalog/sysid` に実機同定があれば狭く）
 - [ ] 同じタスクを MuJoCo Playground / MJX に移植し、GPU で PPO 学習する（MJCF は MJX 互換）
 - [x] ポリシーのランタイム（`rhw run`、numpy のみでホストを選ばない）: 治具校正 → 床に置く → 起立 → ポリシーの順で動かし、傾きやバスエラーでトルクを切る。現在はエミュレータ上でのみ動作確認
-- [ ] IMU（BNO085）ドライバ。これがないため、`rhw run` は実機での実行を拒否する
+- [x] IMU（BNO085）ドライバ（`rhw.drivers.bno08x`、I2C 上の SHTP/SH-2、標準ライブラリと numpy のみ）と、同じプロトコルを
+  バイト単位で再現するエミュレータ。ゲートは実ドライバを通して実行する。読み取り専用の台上確認 `rhw hw imu` を追加。実機では未検証
+- [ ] **(実機)** BNO085 の H_INTN を Pi の GPIO に配線し、`hardware.yaml` の `imu.int_gpio` を決める。`rhw hw imu q1` で軸の向きと取付誤差を確かめる
+- [ ] 実機用の立ち上げ手順を `rhw run` に実装する（治具校正 → 床に置く → 確認プロンプト）。それまで `rhw run` は実機を拒否する
 - [x] より強い学習: CPU の PPO と MLP ポリシー（`rhw rl train --algo ppo`、約 20 分）。エミュレータのゲートを初めて通過した（`robots/q1/policies/ppo_walk.json`）
 - [x] まっすぐ歩く能力: IMU の相対ヨー（BNO085 の game rotation vector を想定、ドリフトはランダム化）を観測に加え、横ずれをトロットの約 4 分の 1 にした。ゲートに横ずれの条件を追加
-- [ ] IMU のヨードリフトの実測（現在の ±2°/分は仮定）
+- [ ] **(実機)** IMU のヨードリフトの実測: `rhw hw imu q1 --duration 600`（静止）。現在の ±2°/分は、データシートの公称値 0.5°/分に余裕を持たせた値
 - [ ] MuJoCo Playground / MJX への移植（GPU があれば、より多くの指令方向と地形を扱う）
 - [ ] ros2_control のハードウェアプラグイン
 - [ ] mujoco_wasm によるブラウザ内シミュレーション（viewer の拡張）

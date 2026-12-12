@@ -11,14 +11,22 @@ from the code under test. It is NOT evidence about real hardware.
 
 from __future__ import annotations
 
+import struct
 from collections import deque
 from pathlib import Path
 
 import mujoco
 import numpy as np
 
-from ..rl.obs import HEADING_DRIFT_DEG_PER_MIN, wrap
+from ..rl.obs import (
+    HEADING_DRIFT_DEG_PER_MIN,
+    IMU_FUSION_TILT_DEG,
+    IMU_GYRO_NOISE,
+    IMU_LATENCY_S,
+    IMU_MOUNT_ERROR_DEG,
+)
 from ..sysid import ServoParams, apply_params
+from . import bno08x as bno
 from . import feetech as ft
 
 
@@ -66,6 +74,7 @@ class EmulatedPlant:
         self.stall = {sid: float(self.m.actuator_forcerange[a, 1]) for sid, a in self.act.items()}
         self.torque_on = {sid: False for sid in self.act}
         self.goal_hist: dict[int, deque] = {sid: deque() for sid in self.act}
+        self.hooks: list = []  # called after every physics step (emulated sensors sample here)
         for sid in self.act:
             self.d.ctrl[self.act[sid]] = self.d.qpos[self.qadr[sid]]
         self._apply_torque_state()
@@ -114,41 +123,131 @@ class EmulatedPlant:
                 while hist and hist[0][0] <= self.d.time - self.delay + 1e-9:  # float: 0.04 > 0.06 - 0.02
                     self.d.ctrl[self.act[sid]] = hist.popleft()[1]
             mujoco.mj_step(self.m, self.d)
+            for h in self.hooks:
+                h()
 
-
-class EmulatedImu:
-    """IMU of the emulated robot: gravity direction and angular rate in the base frame, with noise."""
-
-    def __init__(
-        self,
-        plant: EmulatedPlant,
-        body: str = "base",
-        gyro_noise: float = 0.02,
-        gravity_noise: float = 0.01,
-        seed: int = 0,
-    ):
-        self.plant, self.bid = plant, plant.m.body(body).id
-        self.gyro_noise, self.gravity_noise = gyro_noise, gravity_noise
-        self.rng = np.random.default_rng(seed + 7)
-        lo, hi = HEADING_DRIFT_DEG_PER_MIN
-        self.heading_drift = np.radians(self.rng.uniform(lo, hi)) / 60.0  # hidden, rad/s
-
-    def read(self) -> tuple[np.ndarray, np.ndarray]:
-        d = self.plant.d
-        R = d.xmat[self.bid].reshape(3, 3)
-        g = R.T @ np.array([0.0, 0.0, -1.0]) + self.rng.normal(0, self.gravity_noise, 3)
-        w = d.qvel[3:6] + self.rng.normal(0, self.gyro_noise, 3)  # freejoint: body-frame rate
-        return g / np.linalg.norm(g), w
-
-    def heading(self) -> float:
-        """Relative yaw as a 6-axis fusion (game rotation vector) reports it: arbitrary zero, slow drift."""
-        R = self.plant.d.xmat[self.bid].reshape(3, 3)
-        yaw = float(np.arctan2(R[1, 0], R[0, 0]))
-        return wrap(yaw + self.heading_drift * self.plant.time + self.rng.normal(0, 0.003))
-
-    def base_position(self) -> np.ndarray:
+    def base_position(self, body: str = "base") -> np.ndarray:
         """Ground truth for reports only (a real robot does not have it)."""
-        return self.plant.d.xpos[self.bid].copy()
+        return self.d.xpos[self.m.body(body).id].copy()
+
+
+class EmulatedBno08x:
+    """Byte-level BNO08x on I2C (implements ``bno08x.Transport``), sampling the MuJoCo base body.
+
+    Hidden truth, unknown to the driver: mounting error (per axis, IMU_MOUNT_ERROR_DEG), a constant tilt of the
+    reported orientation (fusion error, up to IMU_FUSION_TILT_DEG), heading drift, gyro noise and the report
+    latency (rhw.rl.obs). Emulator assumptions, not from the datasheet: reset completes after 50 ms, the output
+    queue holds 32 packets (older ones are dropped), a read with nothing queued returns a zero-length header
+    (what a BNO086 does; a BNO085 stretches the clock instead, which is why the driver checks H_INTN first).
+    The I2C behaviour follows Adafruit's HAL: a 4-byte read returns the next packet's header without consuming
+    it; a read of the full length returns and consumes the packet.
+    """
+
+    RESET_S = 0.05
+    QUEUE = 32
+
+    def __init__(self, plant: EmulatedPlant, body: str = "base", mount=None, seed: int = 0):
+        self.plant, self.bid = plant, plant.m.body(body).id
+        rng = self.rng = np.random.default_rng(seed + 7)
+        nominal = np.eye(3) if mount is None else np.asarray(mount, float)
+        err = np.radians(rng.uniform(-IMU_MOUNT_ERROR_DEG, IMU_MOUNT_ERROR_DEG, 3))
+        self.mount_true = nominal @ bno.rpy_matrix(*err)  # R_bs as assembled
+        lo, hi = HEADING_DRIFT_DEG_PER_MIN
+        self.heading_drift = np.radians(rng.uniform(lo, hi)) / 60.0  # rad/s
+        axis = np.array([*rng.normal(size=2), 0.0])
+        tilt = np.radians(rng.uniform(0, IMU_FUSION_TILT_DEG))
+        self.fusion_tilt = bno.rpy_matrix(*(axis / (np.linalg.norm(axis) or 1) * tilt))
+        self.out: deque = deque()  # bytes, ready to be read
+        self.pending: deque = deque()  # (time available, bytes)
+        self.seq = [0] * 6
+        self.report_seq = 0
+        self.intervals: dict[int, float] = {}
+        self.next_sample = np.inf
+        self.reset_at: float | None = None
+        self.t0 = plant.time
+        self._queue(bno.CHAN_COMMAND, bytes([0x00]))  # power-on advertisement (content not emulated)
+        self._queue(bno.CHAN_EXECUTABLE, bytes([bno.EXEC_RESET_COMPLETE]))
+        plant.hooks.append(self._tick)
+
+    # --- device side -----------------------------------------------------------------------------
+    def _packet(self, ch: int, payload: bytes) -> bytes:
+        pkt = bno.header(len(payload) + bno.HEADER_LEN, ch, self.seq[ch]) + payload
+        self.seq[ch] = (self.seq[ch] + 1) & 0xFF
+        return pkt
+
+    def _queue(self, ch: int, payload: bytes, at: float | None = None) -> None:
+        self.pending.append((self.plant.time if at is None else at, self._packet(ch, payload)))
+
+    def _sample(self) -> bytes:
+        d, t = self.plant.d, self.plant.time
+        R_wb = d.xmat[self.bid].reshape(3, 3)
+        yaw = self.heading_drift * (t - self.t0)
+        drift = np.array([[np.cos(yaw), -np.sin(yaw), 0], [np.sin(yaw), np.cos(yaw), 0], [0, 0, 1]])
+        R_ws = drift @ self.fusion_tilt @ R_wb @ self.mount_true  # sensor -> reported world
+        quat = bno.matrix_to_quat(R_ws)
+        w = self.mount_true.T @ d.qvel[3:6] + self.rng.normal(0, IMU_GYRO_NOISE, 3)  # sensor frame
+        q14 = [int(np.clip(round(v * (1 << 14)), -32768, 32767)) for v in quat]
+        q9 = [int(np.clip(round(v * (1 << 9)), -32768, 32767)) for v in w]
+        delay = int(round(IMU_LATENCY_S / 1e-4))
+        status = 0x03 | ((delay >> 8) << 2) & 0xFC  # accuracy 3 (high); delay upper bits
+        out = struct.pack("<Bi", bno.BASE_TIMESTAMP, 0)
+        if bno.GAME_ROTATION_VECTOR in self.intervals:
+            out += struct.pack(
+                "<BBBBhhhh", bno.GAME_ROTATION_VECTOR, self.report_seq, status, delay & 0xFF, *q14
+            )
+        if bno.GYROSCOPE_CALIBRATED in self.intervals:
+            out += struct.pack(
+                "<BBBBhhh", bno.GYROSCOPE_CALIBRATED, self.report_seq, status, delay & 0xFF, *q9
+            )
+        self.report_seq = (self.report_seq + 1) & 0xFF
+        return out
+
+    def _tick(self) -> None:
+        t = self.plant.time
+        if self.reset_at is not None and t >= self.reset_at:
+            self.reset_at = None
+            self._queue(bno.CHAN_COMMAND, bytes([0x00]))
+            self._queue(bno.CHAN_EXECUTABLE, bytes([bno.EXEC_RESET_COMPLETE]))
+        if t >= self.next_sample - 1e-9:
+            self._queue(bno.CHAN_INPUT, self._sample(), at=t + IMU_LATENCY_S)
+            self.next_sample += min(self.intervals.values())
+        while self.pending and self.pending[0][0] <= t + 1e-9:
+            self.out.append(self.pending.popleft()[1])
+            while len(self.out) > self.QUEUE:
+                self.out.popleft()
+
+    def _command(self, ch: int, p: bytes) -> None:
+        if ch == bno.CHAN_EXECUTABLE and p[:1] == bytes([bno.EXEC_RESET]):
+            self.out.clear()
+            self.pending.clear()
+            self.intervals.clear()
+            self.next_sample = np.inf
+            self.reset_at = self.plant.time + self.RESET_S
+        elif ch == bno.CHAN_CONTROL and len(p) == 17 and p[0] == bno.SET_FEATURE:
+            _, rid, _, _, interval_us, _, _ = struct.unpack("<BBBHIII", p)
+            if rid in (bno.GAME_ROTATION_VECTOR, bno.GYROSCOPE_CALIBRATED) and interval_us > 0:
+                self.intervals[rid] = interval_us * 1e-6
+                self.next_sample = min(self.next_sample, self.plant.time + interval_us * 1e-6)
+                self._queue(bno.CHAN_CONTROL, bytes([bno.GET_FEATURE_RESPONSE]) + p[1:])
+
+    # --- I2C transport (what the driver sees) ----------------------------------------------------------
+    def data_ready(self) -> bool:  # H_INTN asserted
+        return bool(self.out)
+
+    def read(self, n: int) -> bytes:
+        if not self.out:
+            return bytes(n if n < bno.HEADER_LEN else bno.HEADER_LEN)
+        pkt = self.out[0]
+        if n >= len(pkt):
+            self.out.popleft()
+            return pkt + bytes(n - len(pkt))
+        return pkt[:n]
+
+    def write(self, data: bytes) -> int:
+        n = (data[0] | (data[1] << 8)) & ~bno.CONTINUATION
+        if len(data) >= n >= bno.HEADER_LEN:
+            self._command(data[2], bytes(data[bno.HEADER_LEN : n]))
+        return len(data)
 
 
 class EmulatedPort:

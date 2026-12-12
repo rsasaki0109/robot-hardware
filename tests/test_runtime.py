@@ -68,12 +68,14 @@ def test_emulated_bringup_calibrates_and_walks(built):
 
 
 def test_tilt_stop_disables_torque(built):
-    from rhw.drivers.emulator import EmulatedImu
+    from rhw.drivers.bno08x import Bno08x
+    from rhw.drivers.emulator import EmulatedBno08x
     from rhw.hw import open_session
 
     build_dir, robot, text = built
     sess = open_session(robot, build_dir, emulate=True, seed=0, keyframe="stand")
-    imu = EmulatedImu(sess.plant, robot.root)
+    imu = Bno08x(EmulatedBno08x(sess.plant, robot.root), sess.clock)
+    imu.start()
     ctrl = PolicyController(robot, text, 0.15)
     res = run(sess.bus, imu, sess.clock, ctrl, robot.poses["stand"], 2.0, 0.6, ramp_s=0.2, max_tilt_deg=0.5)
     assert res.stopped.startswith("tilt") and "torque disabled" in res.stopped

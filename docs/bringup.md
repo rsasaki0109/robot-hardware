@@ -39,6 +39,9 @@ rhw sysid fit bench1 rehearsal.csv
 CI ではこの真値を同定で回収できること（kp ±10%、遅延 ±6 ms など）を検証している。
 **エミュレータで同定した結果はカタログに適用できない**（ツール側で拒否する）。
 
+IMU も同じようにリハーサルできる: `rhw hw imu q1 --emulate`。BNO08x のプロトコル（I2C 上の SHTP）をバイト単位で再現し、
+隠された取付誤差とヨードリフトを持つ。静止させて読み、水平時の傾き、ジャイロのバイアス、ヨードリフトを報告する。
+
 ## 1. bench1 を製作する
 
 1. `rhw build bench1`。部品と手順は `build/bench1/assembly.md` と `bom.md` に出力される。
@@ -92,6 +95,13 @@ rhw check q1                      # 同定済みゲインで Q1 の sim チェ�
     これは未検証の見積もりなので、校正後に `rhw hw read q1` で、各関節が治具上で `calib` 姿勢の値を示すことを確かめる。
   - 事前にエミュレータで手順を確認できる: `rhw hw calibrate q1 --pose calib --emulate`
 - 初回は脚を浮かせ、低いトルク制限で 1 関節ずつ確認する（[SAFETY.md](../SAFETY.md)）。
+- IMU の確認（モーターは動かさない）:
+  - BNO085 の H_INTN を GPIO に配線し、`hardware.yaml` の `imu.int_gpio` に `"/dev/gpiochip0:<line>"` の形で書く。
+    Python パッケージ `gpiod`（v2）が必要。
+  - 胴体を水平な机に置き、`rhw hw imu q1 --duration 60` を実行する。`level_roll_deg` と `level_pitch_deg` は、0 に近いはず
+    （取付誤差＋推定誤差。データシートの静的な公称値は 1.5°）。大きければ取付か `imu.mount_rpy_deg` を見直す。
+  - 軸の確認: 前を下げると重力の x が正に、左側を下げると重力の y が正に増える。上から見て反時計回りに回すと heading が増える。
+  - `--duration 600` で静止時のヨードリフトを測る。結果は `build/q1/runs/imu_hardware.csv` に保存され、カタログには書き込まない。
 
 ## 同定モデルの限界
 

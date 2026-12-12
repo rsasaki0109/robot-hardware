@@ -30,7 +30,14 @@ from ..control.gait import TrotGait
 from ..control.leg3 import legs_from_robot
 from ..model import Robot
 from ..sysid import PRIOR_UNCERTAINTY
-from .obs import HEADING_DRIFT_DEG_PER_MIN, observation, quantize, wrap
+from .obs import (
+    HEADING_DRIFT_DEG_PER_MIN,
+    IMU_FUSION_TILT_DEG,
+    IMU_MOUNT_ERROR_DEG,
+    observation,
+    quantize,
+    wrap,
+)
 
 
 @dataclass
@@ -43,6 +50,7 @@ class Randomization:
     foot_friction: tuple[float, float] = (0.5, 1.1)
     base_mass: tuple[float, float] = (0.9, 1.15)
     obs_noise: float = 0.02
+    imu_tilt_deg: float = IMU_FUSION_TILT_DEG + IMU_MOUNT_ERROR_DEG  # constant per episode, random axis
     source: str = "catalog guess (rhw.sysid.PRIOR_UNCERTAINTY)"
 
 
@@ -89,6 +97,13 @@ class EnvConfig:
             "fall": -2.0,  # once, on termination
         }
     )
+
+
+def _axis_angle(axis: np.ndarray, angle: float) -> np.ndarray:
+    a = np.asarray(axis, float)
+    a = a / (np.linalg.norm(a) or 1.0)
+    K = np.array([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
+    return np.eye(3) + np.sin(angle) * K + (1 - np.cos(angle)) * K @ K
 
 
 def _tilt(gravity_body: np.ndarray) -> float:
@@ -169,6 +184,8 @@ class LocomotionEnv:
         self.yaw0 = self._yaw()
         lo_d, hi_d = HEADING_DRIFT_DEG_PER_MIN if self.cfg.randomize else (0.0, 0.0)
         self.heading_drift = np.radians(self.rng.uniform(lo_d, hi_d)) / 60.0  # rad/s
+        tilt = np.radians(self.rng.uniform(0, self.rand.imu_tilt_deg)) if self.cfg.randomize else 0.0
+        self.imu_tilt = _axis_angle(self.rng.normal(size=3), tilt)  # IMU orientation error (fusion + mount)
         return self._obs(), {"command_vx": self.cmd, "delay_s": self.delay_sub * self.m.opt.timestep}
 
     def step(self, action: np.ndarray):
@@ -258,7 +275,7 @@ class LocomotionEnv:
         if self.cfg.observe_heading:
             heading = wrap(self._yaw() - self.yaw0 + self.heading_drift * self.t)
         o = observation(
-            self._gravity_body(),
+            self.imu_tilt @ self._gravity_body(),  # what the IMU reports; rewards use the true one
             gyro,
             self.cmd,
             q,

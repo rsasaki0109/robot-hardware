@@ -55,7 +55,7 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
 | RL baseline (CPU, ~1.5 min) | `rhw rl train q1 --iters 80 --directions 24`, `rhw rl eval q1 build/q1/rl/policy.json` |
 | PPO (CPU, ~20 min, needs `.[rl]`) | `rhw rl train q1 --algo ppo --steps 3000000 -o build/q1/rl/ppo.json` |
 | policy gate on 10 emulated robots | `rhw run q1 <policy.json> --emulate --seeds 10 --baseline [--record]` |
-| hardware rehearsal (no hardware) | `rhw sysid demo`, `rhw hw scan q1 --emulate` |
+| hardware rehearsal (no hardware) | `rhw sysid demo`, `rhw hw scan q1 --emulate`, `rhw hw imu q1 --emulate` |
 
 ## Map
 
@@ -70,7 +70,10 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
   Policies run with numpy (`rl/policy.py`), are sim-only and UNVERIFIED. A committed policy
   (`robots/<r>/policies/*.json`) must pass the emulator gate; a design change makes `policy.<name>` warn.
 - `src/rhw/runtime.py` runs a policy on the servo bus (jig calibration, ramp, 50 Hz loop, tilt stop). It runs on
-  the emulator only: there is no IMU driver yet, and the CLI refuses real hardware.
+  the emulator only: the CLI refuses real hardware until the guided real bring-up is written.
+- `src/rhw/drivers/bno08x.py` is the IMU driver (BNO085, SHTP over I2C, reads only while H_INTN is low).
+  `EmulatedBno08x` speaks the same bytes with hidden IMU errors. The IMU error model lives in `rhw.rl.obs`
+  and must match the catalog entry `imu_bno085.performance` (a test checks this). `rhw hw imu` is read-only.
 - `src/rhw/drivers/feetech.py` is the servo bus protocol, with safety clamps (unverified on hardware).
   `drivers/emulator.py` is a byte-level bus emulator backed by MuJoCo, with hidden "true" parameters.
 - `src/rhw/hw.py` holds the bring-up tools (scan, calibrate, bench logging). `src/rhw/sysid.py` identifies the

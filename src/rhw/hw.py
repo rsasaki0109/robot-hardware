@@ -138,3 +138,48 @@ def run_excitation(
     bus.set_torque(False)
     meta = {"source": "emulator" if sess.emulated else "hardware", "torque_limit": torque_limit, **meta}
     return Log(np.array(tc), np.array(qc), np.array(tm), np.array(qm), meta)
+
+
+def imu_bench(imu, clock, duration: float, dt: float = 0.02) -> tuple[dict, list[dict]]:
+    """Read a STATIONARY IMU (robot level on a table, or on the jig) for ``duration`` seconds.
+
+    Reports what the bench can tell: the tilt the IMU reports for a level robot (mounting + fusion error),
+    gyro bias and noise, and heading drift (deg/min, line fit). Read-only: no motion, no torque.
+    """
+    rows, t0 = [], clock.now()
+    k = 0
+    while clock.now() - t0 < duration:
+        k += 1
+        clock.sleep_until(t0 + k * dt)
+        g, w = imu.read()
+        rows.append({"t": round(clock.now() - t0, 4), "heading": imu.heading(), "g": g, "w": w})
+    t = np.array([r["t"] for r in rows])
+    h = np.unwrap([r["heading"] for r in rows])
+    g = np.array([r["g"] for r in rows])
+    w = np.array([r["w"] for r in rows])
+    gm = g.mean(0)
+    slope = float(np.polyfit(t, h, 1)[0]) if len(t) > 2 else 0.0
+    summary = {
+        "samples": len(rows),
+        "duration_s": round(float(t[-1]) if len(t) else 0.0, 2),
+        "gravity_base_mean": np.round(gm, 4).tolist(),
+        # for a level robot: roll/pitch the IMU reports (should be ~0; a large value = mount or axis error)
+        "level_roll_deg": round(float(np.degrees(np.arctan2(-gm[1], -gm[2]))), 2),
+        "level_pitch_deg": round(float(np.degrees(np.arctan2(gm[0], np.hypot(gm[1], gm[2])))), 2),
+        "gyro_bias_rad_s": np.round(w.mean(0), 4).tolist(),
+        "gyro_sd_rad_s": np.round(w.std(0), 4).tolist(),
+        "heading_drift_deg_per_min": round(float(np.degrees(slope) * 60), 3),
+        "packets": imu.packets,
+        "packets_dropped": imu.dropped,
+        "accuracy_status": {hex(k): v for k, v in imu.status.items()},
+    }
+    flat = [
+        {
+            "t": r["t"],
+            "heading": round(float(r["heading"]), 5),
+            **{f"g{a}": round(float(v), 5) for a, v in zip("xyz", r["g"])},
+            **{f"w{a}": round(float(v), 5) for a, v in zip("xyz", r["w"])},
+        }
+        for r in rows
+    ]
+    return summary, flat

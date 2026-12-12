@@ -12,10 +12,15 @@ import numpy as np
 
 TICK = 2 * np.pi / 4096  # rad per encoder tick (Feetech STS / Dynamixel X: 12 bit)
 
-# Heading comes from the IMU's relative orientation (no magnetometer, e.g. a BNO085 "game rotation vector"),
-# which drifts slowly in yaw. ASSUMPTION, not a datasheet value: up to 2 deg/min either way. Randomized in
-# training and in the emulator; replace with a measured bound once an IMU has been logged on the bench.
-HEADING_DRIFT_DEG_PER_MIN = (-2.0, 2.0)
+# IMU error model (BNO08x, used by the training randomization and by the emulator's hidden truth).
+# BNO08X datasheet 1000-3927 v1.17, Fig. 6-14 (nominal values, obtained by simulating 210 characterized
+# devices; not bounds): game rotation vector heading drift 0.5 deg/min and non-heading error 2.5 deg
+# (dynamic), 1.5 deg (static); calibrated gyroscope accuracy 3.1 deg/s (dynamic). Margins on top of those:
+HEADING_DRIFT_DEG_PER_MIN = (-2.0, 2.0)  # 4x the nominal drift, either direction
+IMU_FUSION_TILT_DEG = 2.5  # constant tilt error of the reported orientation (dynamic nominal)
+IMU_MOUNT_ERROR_DEG = 1.0  # ASSUMPTION: printed mount + board, per axis; check with `rhw hw imu`
+IMU_GYRO_NOISE = np.radians(3.1)  # rad/s, white noise with the datasheet accuracy as its SD
+IMU_LATENCY_S = 0.0066  # typical game rotation vector latency at 100 Hz (datasheet Fig. 6-15)
 
 
 def wrap(a: float) -> float:

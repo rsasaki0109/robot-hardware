@@ -35,9 +35,19 @@ imu_bno085:
   mass: 0.003
   dims: [25.4, 17.8, 4.0]
   price: {usd: 25.0, as_of: "2026-12"}
-  sources: ["Adafruit", "SparkFun"]
+  sources:
+    - "Adafruit"
+    - "SparkFun"
+    - "CEVA BNO08X datasheet 1000-3927 v1.17 (https://www.ceva-ip.com/wp-content/uploads/BNO080_085-Datasheet.pdf)"
+    - "CEVA sh2 library (https://github.com/ceva-dsp/sh2): SHTP / SH-2 protocol"
   verified: false
   electrical: {voltage_nominal: 3.3, current_typical: 0.02}
+  interface: {i2c_addresses: [0x4A, 0x4B], i2c_max_khz: 400, interrupt: H_INTN (active low)}
+  # datasheet Fig. 6-14, nominal values from simulating 210 characterized devices (not bounds)
+  performance:
+    game_rotation_vector: {heading_drift_deg_per_min: 0.5, non_heading_error_deg_dynamic: 2.5,
+                           non_heading_error_deg_static: 1.5, latency_s_at_100hz: 0.0066}
+    gyroscope_accuracy_deg_s: 3.1
 
 buck_5v_5a:
   category: power
