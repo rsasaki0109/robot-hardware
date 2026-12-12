@@ -40,7 +40,9 @@ Lateral sway tilts both legs the same way, so it is not affected by this limit.
 
 - **Walking is simulation only.** The open-loop gait (`rhw.control.biped`, `gait:` in params.yaml) walks in MuJoCo
   with the nominal model but falls often once the actuator model is randomized: it has no feedback. The RL residual
-  policy is there to fix that and must pass the emulator gate before any hardware run.
+  policy is there to fix that and must pass the emulator gate before any hardware run. A PPO residual trained in
+  simulation removes the falls on a flat floor but not yet under the gate's stress disturbances, and it is not
+  committed: the gate runs the guided bring-up, which starts on a calibration jig, and HM1 has no jig yet.
 - The arms are simple (3 DoF, no hand). The trunk layout (Pi, battery, adapter, buck) is a placement study:
   the cable routing and the cover fastening are not designed.
 - The 15 A fuse, the 1300 mAh battery and the 0.2 duty load estimate are copied from Q1. Measure before trusting
