@@ -122,7 +122,26 @@ class Catalog:
             raise CatalogError(f"unknown material {mat_id!r}") from None
 
 
+def _apply_identified(items: dict[str, Item], directory: Path) -> None:
+    """Override actuator ``sim`` gains with hardware-identified values from catalog/sysid/*.yaml."""
+    sysid_dir = directory / "sysid"
+    if not sysid_dir.exists():
+        return
+    for path in sorted(sysid_dir.glob("*.yaml")):
+        doc = yaml.safe_load(path.read_text()) or {}
+        prov = doc.get("provenance", {})
+        if prov.get("source") != "hardware":
+            continue  # emulator / unknown results never change the catalog
+        item = items.get(doc.get("actuator"))
+        if item is None:
+            raise CatalogError(f"{path.name}: unknown actuator {doc.get('actuator')!r}")
+        item.data["sim"] = {**item.data.get("sim", {}), **doc["sim"]}
+        item.data["sim_identified"] = {"file": f"sysid/{path.name}", "delay_s": doc.get("delay_s"), **prov}
+
+
 @lru_cache(maxsize=4)
 def load_catalog(directory: str | None = None) -> Catalog:
     d = Path(directory) if directory else CATALOG_DIR
-    return Catalog(_load_items(d), _load_materials(d))
+    items = _load_items(d)
+    _apply_identified(items, d)
+    return Catalog(items, _load_materials(d))

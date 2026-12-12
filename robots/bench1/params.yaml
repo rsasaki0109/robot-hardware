@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+# bench1: single-actuator pendulum test stand for system identification (sim2real).
+# The servo is clamped at a table edge; a printed arm with a stack of M12 nuts swings past the edge.
+name: bench1
+title: "bench1: 1-DoF actuator test stand (system identification)"
+status: UNVERIFIED
+actuator: feetech_sts3215_12v
+material: petg
+clearance: 0.3
+base:
+  plate: [90.0, 110.0, 6.0]   # x, y (towards table interior), thickness
+  wall: 4.0
+  edge_overhang: 5.0          # servo horn face sits this far beyond the table edge (y = 0)
+  table_height: 750.0         # only used to place the model in the sim scene
+arm:
+  length: 120.0               # shaft axis -> load bolt axis
+  width: 26.0
+  thickness: 6.0
+  bolt_hole: 12.8
+load:
+  nut_count: 6                # M12 nuts on an M12x80 bolt at the arm tip. Weigh them and set mass_g.
+  mass_g: null                # measured total load mass (bolt + nuts); null = use catalog masses
+limits: [-2.6, 2.6]
+printer:
+  bed: [220.0, 220.0, 220.0]

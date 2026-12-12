@@ -16,7 +16,7 @@ SPDX-License-Identifier = "CERN-OHL-W-2.0"
 
 # Documentation
 [[annotations]]
-path = ["docs/**", "README.md", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "LICENSE.md", "SAFETY.md"]
+path = ["docs/**", "logs/**", "README.md", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "LICENSE.md", "SAFETY.md"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 robot-hardware contributors"
 SPDX-License-Identifier = "CC-BY-4.0"

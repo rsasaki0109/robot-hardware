@@ -16,7 +16,12 @@ def isaaclab_cfg(res: BuildResult) -> str:
     robot, cat = res.robot, res.catalog
     acts = sorted({j.actuator for j in robot.joints if j.actuator})
     stand = robot.poses.get("stand", {})
-    z = standing_height(robot) + 0.01 if stand else 0.3
+    fixed = bool(robot.meta.get("fixed_base"))
+    if fixed:
+        stand = next(iter(robot.poses.values()), {})
+        z = float(robot.meta.get("base_pos", [0, 0, 0.3])[2])
+    else:
+        z = standing_height(robot) + 0.01 if stand else 0.3
     joint_pos = ",\n".join(f'            "{k}": {v:.4f}' for k, v in stand.items())
     act_cfgs = []
     for a in acts:
@@ -47,7 +52,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 {robot.name.upper()}_CFG = ArticulationCfg(
     spawn=sim_utils.UrdfFileCfg(
         asset_path=os.path.join(_HERE, "{robot.name}.urdf"),
-        fix_base=False,
+        fix_base={fixed},
         merge_fixed_joints=True,
         activate_contact_sensors=True,
         joint_drive=sim_utils.UrdfConverterCfg.JointDriveCfg(

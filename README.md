@@ -50,7 +50,8 @@ rhw build q1 --set leg.shank_length=90          # try a change without editing f
 rhw sweep q1 leg.thigh_length=80,84,88 --interference
 rhw build q1 --variant xl430      # swap actuators: brackets and pockets regenerate
 make serve                        # browser viewer at http://localhost:8000
-pytest -q                         # unit + end-to-end tests (~12 s)
+rhw sysid demo                    # hardware bring-up rehearsal on the bus emulator
+pytest -q                         # unit + end-to-end tests (~35 s)
 ```
 
 ## 最初のロボット: Q1
@@ -62,12 +63,21 @@ pytest -q                         # unit + end-to-end tests (~12 s)
 
 詳細は [robots/q1](robots/q1/README.md)、選定理由は [ADR-0004](docs/adr/0004-first-robot-q1.md) を参照してください。
 
+## 実機への道筋（sim2real）
+
+1 自由度の試験台 [bench1](robots/bench1/README.md) でサーボの特性を **システム同定** し、その結果をカタログ経由で全ロボットのシミュレーションモデルに反映します。
+
+この経路（ドライバ → 計測 → 同定）は、MuJoCo の上でサーボバスをバイト単位で再現する **エミュレータ** を使い、CI で毎回検証しています。
+
+手順は [docs/bringup.md](docs/bringup.md) にあります。実機で試した結果は Issue の「Build report」で報告してください。
+
 ## ドキュメント
 
 - [アーキテクチャと設計思想](docs/architecture.md)
 - [既存プロジェクト調査](docs/research/landscape.md)
 - [設計判断の記録 (ADR)](docs/adr/README.md)
 - [ロードマップ](docs/roadmap.md)
+- [実機立ち上げとシステム同定](docs/bringup.md)
 - [安全性と検証レベル](SAFETY.md)
 - [Contributing](CONTRIBUTING.md) / [AGENTS.md](AGENTS.md)（AI エージェント向け）
 

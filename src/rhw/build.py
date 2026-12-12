@@ -112,13 +112,14 @@ def brep_mass_props(shape, density: float) -> MassProps:
 
 
 def _purchased_props(pp: PurchasedPart, item, shape_mm) -> MassProps:
+    mass = item.mass if pp.mass is None else pp.mass
     if shape_mm is not None:
         bb = shape_mm.bounding_box()
         size = np.array([bb.size.X, bb.size.Y, bb.size.Z]) * 1e-3
         center = np.array([bb.center().X, bb.center().Y, bb.center().Z]) * 1e-3
-        I = pp.pose.R @ box_inertia(item.mass, size) @ pp.pose.R.T
-        return MassProps(item.mass, pp.pose.apply(center), I)
-    return MassProps(item.mass, pp.pose.xyz.copy(), np.zeros((3, 3)))
+        I = pp.pose.R @ box_inertia(mass, size) @ pp.pose.R.T
+        return MassProps(mass, pp.pose.apply(center), I)
+    return MassProps(mass, pp.pose.xyz.copy(), np.zeros((3, 3)))
 
 
 def build_robot(

@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+supply: psu_12v_5a
+rails:
+  vbat:
+    source: battery          # = the supply above
+    protection: [blade_fuse_15a]
+    loads:
+      - {item: $actuator, qty: 1, duty: 0.5}
+      - {item: bus_servo_adapter, qty: 1}
+buses:
+  servo_bus: {type: "half-duplex TTL 1 Mbps", host: host_pc, host_link: USB, master: bus_servo_adapter,
+              devices: [$actuator]}

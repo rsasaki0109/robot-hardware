@@ -1,0 +1,96 @@
+# 実機立ち上げとシステム同定の手順
+
+> この手順はまだ実機で通していない（UNVERIFIED）。必ずエミュレータで一通りリハーサルしてから実機で行うこと。
+> 実機でつまずいた点は [ビルドレポート](../.github/ISSUE_TEMPLATE/build-report.yml) で報告してほしい。
+
+## 全体の流れ
+
+```
+bench1 を製作 → 校正 → 励起ログ取得 → rhw sysid fit → (ハードウェア由来なら) rhw sysid apply
+     → catalog/sysid/<actuator>.yaml → すべてのロボットの MJCF/URDF/Isaac Lab のゲインが自動更新
+     → Q1 の sim チェック・RL がより現実に近いモデルで回る
+```
+
+最初に bench1（1 自由度の振り子）から始める。理由は次のとおり。
+
+- 負荷（アーム、ボルト、ナット）の慣性と重力トルクが CAD とカタログ（または秤量値）から分かるので、サーボ側のパラメータ（kp、粘性、ロータ慣性、摩擦、遅延）を分離して推定できる。
+- トルクを切るとアームが真下に垂れるので、その位置（q=0）をそのまま原点校正に使える。
+- 部品代は約 $56、印刷は約 2 時間と小さい。
+
+## 0. エミュレータでリハーサルする（ハードウェア不要）
+
+```bash
+rhw sysid demo                        # 校正 → 励起 → ログ → 同定 を通しで実行し、隠された真値と比べる
+rhw build bench1
+rhw hw scan bench1 --emulate
+rhw hw calibrate bench1 --emulate
+rhw hw log bench1 --emulate -o rehearsal.csv
+rhw sysid fit bench1 rehearsal.csv
+```
+
+エミュレータは、MuJoCo モデルの上で Feetech プロトコルをバイト単位で再現する。
+同じドライバ、同じ安全クランプ、同じコマンドがそのまま動く。
+エミュレータには「隠された真値」が仕込んであり、テスト対象のコードからは見えない。
+
+- サーボパラメータ（カタログの値から摂動させたもの）
+- 遅延
+- 取付オフセット
+
+CI ではこの真値を同定で回収できること（kp ±10%、遅延 ±6 ms など）を検証している。
+**エミュレータで同定した結果はカタログに適用できない**（ツール側で拒否する）。
+
+## 1. bench1 を製作する
+
+1. `rhw build bench1`。部品と手順は `build/bench1/assembly.md` と `bom.md` に出力される。
+2. サーボ 1 個に ID 1 を割り当てる。中心位置（tick 2048）でアームが真下を向くように、ホーンを取り付ける。
+3. ベースを机の端に C クランプで固定する。アームは机の外側で振れるようにする。
+4. M12 ボルトとナットを **秤で量り**、`robots/bench1/params.yaml` の `load.mass_g` に書く。
+   これで負荷モデルが実測値になる。warn `bench1.load_measured` が消えることを確認する。
+
+## 2. 初回通電と校正
+
+1. 電流制限付きの電源（12 V、制限 1 A 程度から）を使い、ヒューズを入れる。
+2. `rhw hw scan bench1` で ID 1 が応答することを確認する。
+3. トルクオフのままアームを静止させ、真下に垂れた状態で
+   `rhw hw calibrate bench1 --write` を実行する。`hardware.yaml` の offset が更新される。
+4. `rhw hw read bench1` を実行しながらアームを手で前後に動かし、符号を確認する。
+   viewer の `shaft` スライダの正方向と一致しなければ、`sign` を反転する。
+
+## 3. 励起とログ
+
+```bash
+rhw hw log bench1 -o logs/bench1_$(date +%F).csv --i-understand-this-moves-hardware
+```
+
+- 約 13 秒の動作になる。内訳はステップ応答 → チャープ（0.3〜3 Hz）→ ゆっくりした往復。
+- 安全機構: 関節リミットのクランプ、1 指令あたり 0.15 rad の変化量制限、トルク制限（hardware.yaml）。終了時にはトルクを切る。
+- **アームの回転範囲に手や物を置かないこと。**
+
+## 4. 同定と適用
+
+```bash
+rhw sysid fit bench1 logs/bench1_2027-01-10.csv -o result.yaml
+rhw sysid apply result.yaml       # source: hardware で、かつ held-out RMSE が事前値より良い場合のみ
+rhw check q1                      # 同定済みゲインで Q1 の sim チェックを再実行
+```
+
+- PR には次の 2 つを含めること。
+  - `catalog/sysid/<actuator>.yaml`（出所: ベンチ、ログのハッシュ、日付、誤差）
+  - 生ログ（`logs/` 配下）
+- report の `act.<actuator>.model` が pass に変わる。
+
+## 5. Q1 の立ち上げ
+
+- 生成される組立ガイド（`build/q1/assembly.md`）に従う。
+- サーボは中心位置でホーンを付ける。
+- 校正の要点:
+  - **zero 姿勢**（脚をまっすぐ下、ロール 0）で胴体を台に載せ、脚を直角定規などで保持した状態で、`rhw hw calibrate q1 --pose zero --write` を実行する。
+  - 校正用の治具はロードマップにある。
+- 初回は脚を浮かせ、低いトルク制限で 1 関節ずつ確認する（[SAFETY.md](../SAFETY.md)）。
+
+## 同定モデルの限界
+
+- 現在のモデルは「位置サーボ = 飽和付き P 制御 + 粘性 + クーロン摩擦 + ロータ慣性 + 一定遅延」である。
+  STS3215 の内部制御（不感帯、速度制限、電圧依存）は表現できていない。
+  実機ログで残差に系統的なずれが出たら、モデルを拡張する（ロードマップ）。
+- 摩擦が小さい個体では、摩擦の推定値が不安定になる（感度が低いため）。

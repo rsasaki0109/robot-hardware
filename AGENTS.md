@@ -26,12 +26,15 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
 3. **Do not weaken a check to make it pass.** You may change the design, or fix a check that is
    demonstrably wrong (and explain why in the commit). Joint limits, clearances and margins come from
    checks. They are not arbitrary.
-4. **Honesty about verification.** Nothing here has been built yet. Keep `status: UNVERIFIED` and
+4. **Never move real hardware on your own.** `rhw hw log` and any command that enables torque on a
+   real bus need a human present. Use `--emulate`. Never write emulator results into `catalog/sysid/`
+   or `hardware.yaml`. The tools refuse to do this, so do not work around them.
+5. **Honesty about verification.** Nothing here has been built yet. Keep `status: UNVERIFIED` and
    `verified: false` unless a human reports a physical measurement. Never invent datasheet values.
    Catalog entries need a `sources` entry and a dated price (`as_of`).
-5. **Units.** CAD generators use millimetres. Model poses, URDF and MJCF use SI units (m, kg, rad). Convert
+6. **Units.** CAD generators use millimetres. Model poses, URDF and MJCF use SI units (m, kg, rad). Convert
    explicitly (`MM = 1e-3`).
-6. **Licensing.** `src/`, `tests/` and `viewer/` are Apache-2.0. `robots/` and `catalog/` are
+7. **Licensing.** `src/`, `tests/` and `viewer/` are Apache-2.0. `robots/` and `catalog/` are
    CERN-OHL-W-2.0. Docs are CC-BY-4.0. New files are covered by `REUSE.toml` path rules. If you add a
    new top-level directory, add a rule there. `reuse lint` runs in CI.
 
@@ -49,6 +52,7 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
 | tests | `pytest -q` (`-m "not slow"` skips CAD/sim) |
 | lint/format | `ruff check . && ruff format .` |
 | browser viewer | `make serve` → http://localhost:8000 |
+| hardware rehearsal (no hardware) | `rhw sysid demo`, `rhw hw scan q1 --emulate` |
 
 ## Map
 
@@ -59,6 +63,11 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
 - `src/rhw/checks.py` holds the design rules: printability, B-rep interference sweep, power budget, BOM, torque, and sim.
 - `src/rhw/sim.py` runs the MuJoCo stand and walk tests. `src/rhw/control/` has the analytic leg IK and an open-loop trot.
 - `src/rhw/drivers/feetech.py` is the servo bus protocol, with safety clamps (unverified on hardware).
+  `drivers/emulator.py` is a byte-level bus emulator backed by MuJoCo, with hidden "true" parameters.
+- `src/rhw/hw.py` holds the bring-up tools (scan, calibrate, bench logging). `src/rhw/sysid.py` identifies the
+  actuator model. Only hardware-sourced results in `catalog/sysid/` change the catalog.
+- `src/rhw/export/assembly.py` writes the assembly guide and SVG part drawings.
+- `robots/bench1/` is the 1-DoF actuator test stand (a fixed-base robot: `meta.fixed_base`, `hold` pose).
 - `robots/q1/` is the first robot. `robot.py` may define `checks(res)` for robot-specific rules.
 - `catalog/` holds purchased parts and materials. `docs/` holds research, architecture, ADRs and the roadmap.
 

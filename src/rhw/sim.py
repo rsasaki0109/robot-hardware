@@ -102,3 +102,24 @@ def walk_test(
         "fallen": bool(tilt > 45 or min_z < 0.04),
         "joint_torque_max": {m.actuator(i).name: float(max_tau[i]) for i in range(m.nu)},
     }
+
+
+def hold_test(m: mujoco.MjModel, robot: Robot, pose: str = "hold", duration: float = 2.0) -> dict:
+    """Fixed-base robots: hold a (worst-case gravity) pose and measure torque and tracking error."""
+    d = mujoco.MjData(m)
+    mujoco.mj_resetDataKeyframe(m, d, m.key(pose).id)
+    settle = int(0.5 / m.opt.timestep)
+    max_tau = np.zeros(m.nu)
+    max_err = 0.0
+    act_q = [m.actuator(i).trnid[0] for i in range(m.nu)]
+    for k in range(int(duration / m.opt.timestep)):
+        mujoco.mj_step(m, d)
+        if k > settle:
+            max_tau = np.maximum(max_tau, np.abs(d.actuator_force))
+            err = np.abs(d.ctrl - np.array([d.qpos[m.jnt_qposadr[j]] for j in act_q]))
+            max_err = max(max_err, float(err.max()))
+    return {
+        "pose": pose,
+        "joint_torque_max": {m.actuator(i).name: float(max_tau[i]) for i in range(m.nu)},
+        "max_tracking_error_rad": max_err,
+    }

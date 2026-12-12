@@ -91,29 +91,51 @@ def _link_shapes(res: BuildResult) -> dict[str, list]:
     return shapes
 
 
-def sweep_poses(robot, leg_prefix: str = "FL", n: int = 4) -> list[tuple[str, dict[str, float]]]:
+def sweep_joints(robot) -> list:
+    names = robot.meta.get("sweep_joints")
+    joints = robot.topo_joints()
+    if names:
+        return [robot.joint(n) for n in names]
+    return joints[:3]
+
+
+def sweep_poses(robot, n: int = 4) -> list[tuple[str, dict[str, float]]]:
+    """Named poses + each sweep joint at its bounds + a grid over the last two sweep joints."""
     poses = [(name, dict(q)) for name, q in robot.poses.items()]
-    stand = robot.poses.get("stand", {})
-    leg_joints = [j for j in robot.topo_joints() if j.name.startswith(leg_prefix)]
-    for j in leg_joints:
+    base = robot.poses.get("stand") or next(iter(robot.poses.values()), {})
+    sj = sweep_joints(robot)
+    for j in sj:
         for bound in ("lower", "upper"):
-            q = dict(stand)
+            q = dict(base)
             q[j.name] = getattr(j, bound)
-            poses.append((f"{j.name}={bound}", q))
-    if len(leg_joints) >= 3:
-        _, jp, jk = leg_joints[:3]
-        for a, b in itertools.product(np.linspace(jp.lower, jp.upper, n), np.linspace(jk.lower, jk.upper, n)):
-            q = dict(stand)
-            q[jp.name], q[jk.name] = float(a), float(b)
-            poses.append((f"grid {jp.name}={a:.2f} {jk.name}={b:.2f}", q))
+            poses.append((f"sweep {j.name}={bound}", q))
+    if len(sj) >= 2:
+        ja, jb = sj[-2], sj[-1]
+        for a, b in itertools.product(np.linspace(ja.lower, ja.upper, n), np.linspace(jb.lower, jb.upper, n)):
+            q = dict(base)
+            q[ja.name], q[jb.name] = float(a), float(b)
+            poses.append((f"sweep {ja.name}={a:.2f} {jb.name}={b:.2f}", q))
+    elif len(sj) == 1:
+        j = sj[0]
+        for a in np.linspace(j.lower, j.upper, 3 * n):
+            q = dict(base)
+            q[j.name] = float(a)
+            poses.append((f"sweep {j.name}={a:.2f}", q))
     return poses
 
 
-def check_interference(
-    res: BuildResult, min_volume_mm3: float = 5.0, leg_prefix: str = "FL"
-) -> list[CheckResult]:
-    """Exact (B-rep boolean) interference between links over a joint-space sweep of one leg plus all named
-    poses. FCL on tessellated meshes is used as a broad phase. Mating faces (zero-volume contact) pass."""
+def _moved_links(robot, joints) -> set[str]:
+    moved, stack = set(), [j.child for j in joints]
+    while stack:
+        ln = stack.pop()
+        moved.add(ln)
+        stack.extend(c.child for c in robot.children(ln))
+    return moved
+
+
+def check_interference(res: BuildResult, min_volume_mm3: float = 5.0) -> list[CheckResult]:
+    """Exact (B-rep boolean) interference between links over a joint-space sweep (see ``sweep_poses``) plus
+    all named poses. FCL on tessellated meshes is the broad phase. Mating faces (zero-volume contact) pass."""
     robot = res.robot
     link_shapes = _link_shapes(res)
     meshes = {}
@@ -125,19 +147,18 @@ def check_interference(
                 trimesh.Trimesh(np.array([[p.X, p.Y, p.Z] for p in v]) * 1e-3, np.array(f), process=False)
             )
         meshes[ln] = trimesh.util.concatenate(parts) if parts else None
+    moved = _moved_links(robot, sweep_joints(robot))
     hits: dict[tuple[str, str], dict] = {}
     checked = 0
-    for pose_name, q in sweep_poses(robot, leg_prefix):
+    for pose_name, q in sweep_poses(robot):
         frames = forward_kinematics(robot, q)
         cm = trimesh.collision.CollisionManager()
         for ln, mesh in meshes.items():
             if mesh is not None:
                 cm.add_object(ln, mesh, transform=frames[ln].matrix())
-        colliding, names = cm.in_collision_internal(return_names=True)
+        _, names = cm.in_collision_internal(return_names=True)
         for a, b in sorted(names):
-            if pose_name.startswith(("grid", f"{leg_prefix}_")) and not (
-                a.startswith(leg_prefix) or b.startswith(leg_prefix)
-            ):
+            if pose_name.startswith("sweep") and not (a in moved or b in moved):
                 continue
             key = tuple(sorted((a, b)))
             if key in hits:
@@ -146,7 +167,7 @@ def check_interference(
             vol, worst = _brep_overlap(link_shapes[a], frames[a], link_shapes[b], frames[b])
             if vol > min_volume_mm3:
                 hits[key] = {"pose": pose_name, "volume_mm3": round(vol, 1), "parts": worst}
-    out = [
+    return [
         CheckResult(
             "geom.interference",
             "fail" if hits else "pass",
@@ -156,7 +177,6 @@ def check_interference(
             details={f"{a}|{b}": v for (a, b), v in hits.items()},
         )
     ]
-    return out
 
 
 def _bbox_overlap(a, b) -> bool:
@@ -194,7 +214,8 @@ def _brep_overlap(shapes_a, pose_a: Pose, shapes_b, pose_b: Pose):
 def check_torque(
     res: BuildResult, stand: dict, walk: dict | None = None, margin_required: float = 2.0
 ) -> list[CheckResult]:
-    """Static standing torque must be <= continuous torque / margin_required."""
+    """Static holding torque (standing robot, or a fixed-base robot holding its "hold" pose) must be
+    <= continuous torque / margin_required."""
     out = []
     worst_ratio, worst_joint = 0.0, None
     for j in res.robot.joints:
@@ -211,7 +232,7 @@ def check_torque(
         CheckResult(
             "act.stand_torque_margin",
             status,
-            f"standing: continuous-torque margin {margin:.1f}x (worst joint {worst_joint})",
+            f"{stand.get('pose', 'standing')}: continuous-torque margin {margin:.1f}x (worst joint {worst_joint})",
             value=round(margin, 2),
             limit=margin_required,
         )
@@ -242,10 +263,10 @@ def check_power(res: BuildResult) -> list[CheckResult]:
         return [CheckResult("elec.power", "warn", "no electrical.yaml")]
     cat = res.catalog
     out = []
-    bat = cat[e["battery"]]
+    bat = cat[e.get("battery") or e["supply"]]  # battery, or a bench supply (rails then use source: battery)
     vmax = bat.get("electrical.voltage_max")
     ah, c = bat.get("electrical.capacity_ah"), bat.get("electrical.c_rating")
-    i_bat_max = ah * c
+    i_bat_max = ah * c if ah else bat.get("electrical.current_max")
     rail_currents: dict[str, tuple[float, float]] = {}
     # downstream (regulated) rails first, so their load can be reflected onto the battery rail
     order = sorted(e["rails"].items(), key=lambda kv: kv[1]["source"] == "battery")
@@ -314,15 +335,16 @@ def check_power(res: BuildResult) -> list[CheckResult]:
                         limit=fuse,
                     )
                 )
-            hours = ah / max(i_total, 1e-6)
-            out.append(
-                CheckResult(
-                    "elec.runtime",
-                    "pass",
-                    f"estimated runtime {hours * 60:.0f} min at typical load",
-                    value=round(hours * 60, 1),
+            hours = (ah or 0.0) / max(i_total, 1e-6)
+            if ah:
+                out.append(
+                    CheckResult(
+                        "elec.runtime",
+                        "pass",
+                        f"estimated runtime {hours * 60:.0f} min at typical load",
+                        value=round(hours * 60, 1),
+                    )
                 )
-            )
         else:
             imax = cat[rail["source"]].get("electrical.current_max")
             out.append(
@@ -395,6 +417,35 @@ def check_sim(stand: dict, walk: dict | None) -> list[CheckResult]:
             )
         )
     return out
+
+
+def check_actuator_models(res: BuildResult) -> list[CheckResult]:
+    out = []
+    for a in sorted({j.actuator for j in res.robot.joints if j.actuator}):
+        ident = res.catalog[a].get("sim_identified")
+        out.append(
+            CheckResult(
+                f"act.{a}.model",
+                "pass" if ident else "warn",
+                f"sim gains identified on hardware ({ident['bench']}, {ident['date']})"
+                if ident
+                else "sim gains are guesses: run the bench1 sysid procedure (docs/bringup.md)",
+            )
+        )
+    return out
+
+
+def check_hold(hold: dict, max_err: float = 0.05) -> list[CheckResult]:
+    e = hold["max_tracking_error_rad"]
+    return [
+        CheckResult(
+            "sim.hold.tracking",
+            "pass" if e <= max_err else "fail",
+            f"holding pose '{hold['pose']}': steady-state error {e:.3f} rad (estimated servo model)",
+            value=round(e, 4),
+            limit=max_err,
+        )
+    ]
 
 
 def summarize(results: list[CheckResult]) -> dict:

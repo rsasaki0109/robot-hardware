@@ -113,6 +113,151 @@ def cmd_view(a) -> int:
     return 0
 
 
+# ------------------------------------------------------------------------------- hardware bring-up
+HW_ACK = "--i-understand-this-moves-hardware"
+
+
+def _session(a, keyframe=None):
+    from .hw import open_session
+    from .robots import load_robot
+
+    robot = load_robot(a.robot)
+    build_dir = Path(a.out) / robot.name
+    if a.emulate and not (build_dir / "scene.xml").exists():
+        raise SystemExit(f"run `rhw build {a.robot}` first (emulator needs {build_dir}/scene.xml)")
+    return robot, build_dir, open_session(robot, build_dir, a.emulate, a.port, a.seed, keyframe)
+
+
+def cmd_hw_scan(a) -> int:
+    from .hw import scan
+
+    robot, _, sess = _session(a)
+    found = scan(sess.bus, range(1, a.max_id + 1))
+    expected = sorted(j.id for j in sess.bus.joints.values())
+    print(json.dumps({"found": found, "expected": expected, "missing": sorted(set(expected) - set(found))}))
+    return 0 if set(expected) <= set(found) else 1
+
+
+def cmd_hw_read(a) -> int:
+    _, _, sess = _session(a, keyframe=a.pose)
+    print(json.dumps({k: round(v, 4) for k, v in sess.bus.read_positions().items()}, indent=1))
+    return 0
+
+
+def cmd_hw_calibrate(a) -> int:
+    from .hw import calibrate, write_offsets
+    from .robots import ROBOTS_DIR
+
+    robot, _, sess = _session(a, keyframe=a.pose)
+    if sess.emulated and robot.meta.get("fixed_base"):
+        # torque is off: a pendulum bench settles in its gravity pose (floating robots are held in a jig)
+        sess.plant.advance_to(1.0)
+    pose = robot.poses[a.pose]
+    new = calibrate(sess.bus, pose)
+    old = {n: j.offset for n, j in sess.bus.joints.items()}
+    for n in new:
+        print(f"{n:12s} offset {old[n]:+.4f} -> {new[n]:+.4f} rad")
+    if a.write:
+        if sess.emulated:
+            raise SystemExit("refusing to write offsets measured on the emulator into hardware.yaml")
+        write_offsets(ROBOTS_DIR / a.robot / "hardware.yaml", new)
+        print("hardware.yaml updated")
+    return 0
+
+
+def cmd_hw_log(a) -> int:
+    from .hw import run_excitation
+    from .sysid import excitation
+
+    if not a.emulate and not getattr(a, "ack", False):
+        raise SystemExit(f"this moves real hardware. Read SAFETY.md, clamp the bench, then add {HW_ACK}")
+    robot, _, sess = _session(a, keyframe="zero")
+    j = robot.joint(a.joint)
+    t, q = excitation(duration=a.duration, lower=max(j.lower, -2.0), upper=min(j.upper, 2.0), seed=a.seed)
+    tl = robot.meta["hardware"].get("safety", {}).get("torque_limit", 0.8)
+    log = run_excitation(
+        sess, a.joint, t, q, {"robot": robot.name, "joint": a.joint, "actuator": j.actuator}, torque_limit=tl
+    )
+    Path(a.output).write_text(log.to_csv())
+    print(f"{len(log.t_meas)} samples ({log.meta['source']}) -> {a.output}")
+    return 0
+
+
+def cmd_sysid_fit(a) -> int:
+    import mujoco
+
+    from .catalog import load_catalog
+    from .robots import load_robot
+    from .sysid import Log, ServoParams, fit, result_yaml
+
+    robot = load_robot(a.robot)
+    log = Log.from_csv(Path(a.log).read_text())
+    joint = log.meta.get("joint", robot.joints[0].name)
+    act = robot.joint(joint).actuator
+    it = load_catalog()[act]
+    prior = ServoParams(*(it.get(f"sim.{k}") for k in ("kp", "damping", "armature", "frictionloss")))
+    m = mujoco.MjModel.from_xml_path(str(Path(a.out) / robot.name / "scene.xml"))
+    res = fit(m, log, joint, prior)
+    text = result_yaml(act, res, log, robot.name)
+    print(text)
+    if res.rmse_test > res.rmse_prior:
+        print("WARNING: identified model is worse than the prior on held-out data; do not apply")
+    if a.output:
+        Path(a.output).write_text(text)
+    return 0
+
+
+def cmd_sysid_apply(a) -> int:
+    import yaml
+
+    from .catalog import CATALOG_DIR
+
+    doc = yaml.safe_load(Path(a.result).read_text())
+    if doc.get("provenance", {}).get("source") != "hardware":
+        raise SystemExit("only results identified from real hardware logs can be applied to the catalog")
+    if doc["quality"]["rmse_test_rad"] > doc["quality"]["rmse_prior_rad"]:
+        raise SystemExit("identified model is worse than the prior on held-out data; refusing")
+    dst = CATALOG_DIR / "sysid" / f"{doc['actuator']}.yaml"
+    dst.write_text(Path(a.result).read_text())
+    print(f"-> {dst} (commit it together with the raw log)")
+    return 0
+
+
+def cmd_sysid_demo(a) -> int:
+    """Full rehearsal on the emulator: calibrate -> excite -> log -> fit, then compare with hidden truth."""
+    import mujoco
+
+    from .catalog import load_catalog
+    from .drivers import feetech as ft
+    from .hw import calibrate, hidden_truth, open_session, run_excitation
+    from .pipeline import run
+    from .robots import load_robot
+    from .sysid import ServoParams, excitation, fit
+
+    run("bench1", out_root=a.out, step=False, sim=False, interference=False, ros2=False)
+    robot = load_robot("bench1")
+    build_dir = Path(a.out) / "bench1"
+    sess = open_session(robot, build_dir, True, seed=a.seed, keyframe="zero")
+    sess.plant.advance_to(1.0)
+    off = calibrate(sess.bus, robot.poses["zero"])["shaft"]
+    j = sess.bus.joints["shaft"]
+    sess.bus.joints["shaft"] = ft.JointMap(j.id, j.sign, off)
+    t, q = excitation(seed=a.seed)
+    log = run_excitation(sess, "shaft", t, q, {"robot": "bench1", "joint": "shaft"})
+    it = load_catalog()[robot.joints[0].actuator]
+    prior = ServoParams(*(it.get(f"sim.{k}") for k in ("kp", "damping", "armature", "frictionloss")))
+    res = fit(mujoco.MjModel.from_xml_path(str(build_dir / "scene.xml")), log, "shaft", prior)
+    truth, off_true = hidden_truth(robot, a.seed)
+    print(f"calibration offset error: {off - (j.offset + off_true['shaft']):+.5f} rad")
+    print(f"{'param':14s}{'prior':>10s}{'hidden truth':>14s}{'identified':>12s}")
+    for k in ("kp", "damping", "armature", "frictionloss", "delay"):
+        print(
+            f"{k:14s}{getattr(prior, k):10.4f}{getattr(truth, k):14.4f}{float(getattr(res.params, k)):12.4f}"
+        )
+    print(f"held-out RMSE: prior {res.rmse_prior:.4f} rad -> identified {res.rmse_test:.4f} rad")
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="rhw", description="robot-hardware toolkit")
     p.add_argument("--out", default=str(REPO_ROOT / "build"))
@@ -148,6 +293,51 @@ def main(argv=None) -> int:
     v = sub.add_parser("view", help="open the MuJoCo viewer (needs a display)")
     v.add_argument("robot")
     v.set_defaults(fn=cmd_view)
+    hw = sub.add_parser("hw", help="hardware bring-up (real bus or --emulate)").add_subparsers(
+        dest="hwcmd", required=True
+    )
+
+    def hw_args(sp):
+        sp.add_argument("robot")
+        sp.add_argument("--emulate", action="store_true", help="use the MuJoCo-backed bus emulator")
+        sp.add_argument("--port", help="serial device (default: hardware.yaml)")
+        sp.add_argument("--seed", type=int, default=0, help="emulator hidden-truth seed")
+
+    h = hw.add_parser("scan", help="ping servo IDs and compare with hardware.yaml")
+    hw_args(h)
+    h.add_argument("--max-id", type=int, default=20)
+    h.set_defaults(fn=cmd_hw_scan)
+    h = hw.add_parser("read", help="read joint angles (model convention)")
+    hw_args(h)
+    h.add_argument("--pose", default="zero", help="emulator start pose")
+    h.set_defaults(fn=cmd_hw_read)
+    h = hw.add_parser("calibrate", help="hold the robot in a named pose (torque off) and compute offsets")
+    hw_args(h)
+    h.add_argument("--pose", default="zero")
+    h.add_argument("--write", action="store_true", help="update hardware.yaml")
+    h.set_defaults(fn=cmd_hw_calibrate)
+    h = hw.add_parser("log", help="run the sysid excitation on one joint and log it")
+    hw_args(h)
+    h.add_argument("--joint", default="shaft")
+    h.add_argument("--duration", type=float, default=12.0)
+    h.add_argument("-o", "--output", default="bench_log.csv")
+    h.add_argument(HW_ACK, dest="ack", action="store_true")
+    h.set_defaults(fn=cmd_hw_log)
+
+    si = sub.add_parser("sysid", help="actuator system identification").add_subparsers(
+        dest="sicmd", required=True
+    )
+    f = si.add_parser("fit", help="fit servo model parameters to a bench log")
+    f.add_argument("robot")
+    f.add_argument("log")
+    f.add_argument("-o", "--output")
+    f.set_defaults(fn=cmd_sysid_fit)
+    f = si.add_parser("apply", help="store a hardware-identified result in catalog/sysid/")
+    f.add_argument("result")
+    f.set_defaults(fn=cmd_sysid_apply)
+    f = si.add_parser("demo", help="end-to-end rehearsal on the emulator (no hardware)")
+    f.add_argument("--seed", type=int, default=1)
+    f.set_defaults(fn=cmd_sysid_demo)
     a = p.parse_args(argv)
     return a.fn(a)
 

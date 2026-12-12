@@ -6,7 +6,7 @@ from __future__ import annotations
 
 def mermaid(e: dict, catalog) -> str:
     lines = ["flowchart LR"]
-    bat = e["battery"]
+    bat = e.get("battery") or e["supply"]
     lines.append(f'  {bat}["{catalog[bat].name}"]')
     for rail_name, rail in e["rails"].items():
         src = bat if rail["source"] == "battery" else rail["source"]

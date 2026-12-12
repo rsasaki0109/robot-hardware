@@ -1,0 +1,53 @@
+name: Build report (physical hardware)
+description: Report building / printing / testing a design on real hardware. This is how designs gain verification levels.
+title: "[build report] <robot> @ <git sha>"
+labels: ["build-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you! Only real measurements, please. Mark anything you did not measure as "not measured".
+        See SAFETY.md for the verification levels.
+  - type: input
+    id: robot
+    attributes: {label: Robot / variant, placeholder: "q1, q1 --variant xl430, bench1"}
+    validations: {required: true}
+  - type: input
+    id: sha
+    attributes: {label: Git revision (SHA), description: "Output of `git rev-parse HEAD`"}
+    validations: {required: true}
+  - type: dropdown
+    id: level
+    attributes:
+      label: Highest level reached
+      options: ["L2 Bench: parts made and measured", "L3 Robot: complete robot operated", "Printed parts only"]
+    validations: {required: true}
+  - type: textarea
+    id: printing
+    attributes: {label: Printing, description: "Printer, slicer, material, layer height, infill, orientation, failures"}
+  - type: textarea
+    id: mass
+    attributes:
+      label: Measured masses
+      description: "Per printed part and total, vs. build/<robot>/bom.md (grams). Include the scale used."
+  - type: textarea
+    id: fit
+    attributes: {label: Fit and assembly problems, description: "Interferences, holes, tolerances, missing parts. Photos help."}
+  - type: textarea
+    id: electrical
+    attributes: {label: Electrical, description: "Supply voltage measured at the servos, currents, anything that got warm"}
+  - type: textarea
+    id: sysid
+    attributes:
+      label: Bench / sysid results
+      description: "Attach the bench log CSV and the `rhw sysid fit` output if you ran bench1"
+  - type: textarea
+    id: behaviour
+    attributes: {label: Behaviour, description: "What was tested (scan, calibrate, stand, walk) and what happened"}
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety
+      options:
+        - label: I used the fuse and a main switch / kill key as designed
+        - label: I report any safety-relevant failure (heat, smoke, unexpected motion) in this issue

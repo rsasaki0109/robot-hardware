@@ -37,6 +37,8 @@ def test_expected_files(q1_build):
         "ros2/q1_description/package.xml",
         "ros2/q1_description/urdf/q1.urdf",
         "isaaclab_cfg.py",
+        "assembly.md",
+        "drawings/chassis.svg",
     ]:
         assert (out / f).exists(), f
 

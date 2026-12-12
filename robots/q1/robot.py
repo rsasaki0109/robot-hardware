@@ -403,6 +403,7 @@ def build(params: dict, cat: Catalog) -> Robot:
         params=params,
         poses=poses,
         meta={
+            "sweep_joints": ["FL_roll", "FL_pitch", "FL_knee"],
             "title": params["title"],
             "status": params["status"],
             "legs": legs_meta,

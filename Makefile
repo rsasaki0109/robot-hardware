@@ -9,12 +9,14 @@ setup:            ## install toolkit + dev deps (editable)
 build:            ## regenerate everything for all robots
 	rhw build q1
 	rhw build q1 --variant xl430
+	rhw build bench1
 
 check:            ## what CI runs: lint + tests + strict design checks
 	ruff check . && ruff format --check .
 	pytest -q
 	rhw check q1
 	rhw check q1 --variant xl430
+	rhw check bench1
 
 test:
 	pytest -q

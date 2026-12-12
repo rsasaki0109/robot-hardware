@@ -59,7 +59,9 @@ def to_mjcf(res: BuildResult, meshdir: str = "meshes", timestep: float = 0.002) 
         ET.SubElement(asset, "mesh", name=mesh_name[p], file=p.split("/", 1)[1])
 
     world = ET.SubElement(m, "worldbody")
-    z0 = standing_height(robot) if "stand" in robot.poses else 0.3
+    fixed = bool(robot.meta.get("fixed_base"))
+    base_pos = np.asarray(robot.meta.get("base_pos", [0.0, 0.0, 0.3]), float)
+    z0 = standing_height(robot) if "stand" in robot.poses else float(base_pos[2])
 
     def add_body(parent: ET.Element, link_name: str, pose: Pose, joint=None):
         attrs = {"name": link_name, **_pose_attrs(pose)}
@@ -67,7 +69,8 @@ def to_mjcf(res: BuildResult, meshdir: str = "meshes", timestep: float = 0.002) 
             attrs["childclass"] = joint.actuator
         b = ET.SubElement(parent, "body", attrs)
         if joint is None:
-            ET.SubElement(b, "freejoint", name="root")
+            if not fixed:
+                ET.SubElement(b, "freejoint", name="root")
         else:
             ET.SubElement(
                 b, "joint", name=joint.name, axis=fmt(joint.axis), range=fmt([joint.lower, joint.upper])
@@ -111,7 +114,8 @@ def to_mjcf(res: BuildResult, meshdir: str = "meshes", timestep: float = 0.002) 
         for j in robot.children(link_name):
             add_body(b, j.child, j.origin, j)
 
-    add_body(world, robot.root, Pose(np.array([0, 0, z0 + 0.002])))
+    root_pose = Pose(base_pos) if fixed else Pose(np.array([0, 0, z0 + 0.002]))
+    add_body(world, robot.root, root_pose)
 
     actuator = ET.SubElement(m, "actuator")
     for j in robot.topo_joints():
@@ -132,8 +136,12 @@ def to_mjcf(res: BuildResult, meshdir: str = "meshes", timestep: float = 0.002) 
     kf = ET.SubElement(m, "keyframe")
     joints = robot.topo_joints()
     for pname, q in robot.poses.items():
-        z = standing_height(robot, pname) + 0.002 if pname == "stand" else z0 + 0.05
-        qpos = [0, 0, z, 1, 0, 0, 0] + [q.get(j.name, 0.0) for j in joints]
+        qj = [q.get(j.name, 0.0) for j in joints]
+        if fixed:
+            qpos = qj
+        else:
+            z = standing_height(robot, pname) + 0.002 if pname == "stand" else z0 + 0.05
+            qpos = [0, 0, z, 1, 0, 0, 0] + qj
         ctrl = [q.get(j.name, 0.0) for j in joints if j.actuator]
         ET.SubElement(kf, "key", name=pname, qpos=fmt(qpos), ctrl=fmt(ctrl))
 

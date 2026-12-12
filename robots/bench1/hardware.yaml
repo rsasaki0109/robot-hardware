@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+bus: feetech
+port: /dev/ttyACM0
+baudrate: 1000000
+safety:
+  max_goal_step: 0.15
+  torque_limit: 0.8
+joints:
+  shaft: {id: 1, sign: 1, offset: 0.0}

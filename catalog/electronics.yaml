@@ -27,7 +27,7 @@ bus_servo_adapter:
   price: {usd: 9.0, as_of: "2026-12"}
   sources: ["Waveshare", "Feetech"]
   verified: false
-  electrical: {voltage_nominal: 12.0, current_max: 10.0}
+  electrical: {voltage_nominal: 12.0, current_typical: 0.05, current_max: 0.1, passthrough_current_max: 10.0}
 
 imu_bno085:
   category: sensor
@@ -76,3 +76,20 @@ power_switch_xt30:
   sources: ["generic RC hobby suppliers"]
   verified: false
   electrical: {rating: 20.0}
+
+psu_12v_5a:
+  category: power
+  name: Bench power supply 12 V 5 A (current-limited lab PSU preferred) with DC barrel / XT30 lead
+  mass: 0.300
+  price: {usd: 20.0, as_of: "2026-12", note: "adjustable lab PSU ~$40-60 is better: set a current limit"}
+  sources: ["generic"]
+  verified: false
+  electrical: {voltage_nominal: 12.0, voltage_max: 12.0, current_max: 5.0}
+
+c_clamp_75mm:
+  category: hardware
+  name: C-clamp / F-clamp, >= 75 mm opening (fixes the bench to a table edge)
+  mass: 0.250
+  price: {usd: 5.0, as_of: "2026-12"}
+  sources: ["generic hardware store"]
+  verified: false

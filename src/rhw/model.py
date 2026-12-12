@@ -41,6 +41,7 @@ class PurchasedPart:
     label: str = ""
     visual: Callable[[], Any] | None = None  # build123d solid in item frame (mm); None -> dims box
     rgba: tuple[float, float, float, float] = (0.15, 0.15, 0.17, 1.0)
+    mass: float | None = None  # measured mass override (kg); None = catalog mass
 
 
 @dataclass

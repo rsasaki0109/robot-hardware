@@ -14,6 +14,7 @@ from typing import Any
 from . import checks as C
 from .build import build_robot
 from .catalog import REPO_ROOT, load_catalog
+from .export.assembly import write_assembly
 from .export.bom import bom_csv, bom_markdown, make_bom
 from .export.electrical import mermaid
 from .export.isaaclab import isaaclab_cfg
@@ -55,11 +56,13 @@ def run(
     (out / "robot.json").write_text(json.dumps(viewer_json(res), indent=1))
     if robot.electrical:
         (out / "electrical.mmd").write_text(mermaid(robot.electrical, cat))
+    write_assembly(res, out, drawings=step)
 
     results: list[C.CheckResult] = []
     results += C.check_printability(res)
     results += C.check_bom(bom)
     results += C.check_power(res)
+    results += C.check_actuator_models(res)
     if interference:
         results += C.check_interference(res)
     custom = getattr(robot_module(robot.meta["design"]), "checks", None)
@@ -67,14 +70,20 @@ def run(
         results += custom(res)
     stand = walk = None
     if sim:
-        from .sim import load_scene, stand_test, walk_test
+        from .sim import hold_test, load_scene, stand_test, walk_test
 
         model = load_scene(out)
-        stand = stand_test(model, robot)
-        if robot.meta.get("legs"):
-            walk = walk_test(model, robot, vx=0.15)
-        results += C.check_sim(stand, walk)
-        results += C.check_torque(res, stand, walk)
+        if robot.meta.get("fixed_base"):
+            if "hold" in robot.poses:
+                stand = hold_test(model, robot, "hold")
+                results += C.check_hold(stand)
+                results += C.check_torque(res, stand)
+        else:
+            stand = stand_test(model, robot)
+            if robot.meta.get("legs"):
+                walk = walk_test(model, robot, vx=0.15)
+            results += C.check_sim(stand, walk)
+            results += C.check_torque(res, stand, walk)
 
     report = {
         "robot": robot.name,
@@ -90,7 +99,7 @@ def run(
             "print_hours_est": bom["summary"]["print_hours_est"],
             "dof": len(robot.joints),
             "body_size_mm": robot.meta.get("body_size_mm"),
-            "stand_height_m": round(stand["z_final"], 4) if stand else None,
+            "stand_height_m": round(stand["z_final"], 4) if stand and "z_final" in stand else None,
             "stand_torque_max_nm": round(max(stand["joint_torque_max"].values()), 3) if stand else None,
             "walk_mean_vx": round(walk["mean_vx"], 3) if walk else None,
         },
