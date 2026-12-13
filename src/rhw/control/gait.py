@@ -46,7 +46,8 @@ class TrotGait:
             out[name] = p
         return out
 
-    def joint_targets(self, t: float, vx: float = 0.0, vy: float = 0.0) -> dict[str, float]:
+    def joint_targets(self, t: float, vx: float = 0.0, vy: float = 0.0, imu=None) -> dict[str, float]:
+        """``imu`` is accepted for the same call as ``BipedGait`` and ignored: the trot has no feedback."""
         q = {}
         for name, p in self.foot_targets(t, vx, vy).items():
             leg = self.legs[name]

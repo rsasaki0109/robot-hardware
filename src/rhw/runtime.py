@@ -69,7 +69,7 @@ class PolicyController:
             gravity, gyro, self.cmd, qa, dq, self.last_action, self.t, self.period, self.q_nom, err
         )
         a = self.policy(obs)
-        base = self.gait.joint_targets(self.t, self.cmd)
+        base = self.gait.joint_targets(self.t, self.cmd, imu=(gravity, gyro))
         target = np.clip(np.array([base[n] for n in self.names]) + self.scale * a, self.lo, self.hi)
         self.q_prev, self.last_action = qa, a
         self.t += self.dt

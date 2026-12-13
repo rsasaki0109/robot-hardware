@@ -33,6 +33,7 @@ from ..model import Robot
 from ..sysid import PRIOR_UNCERTAINTY
 from ..terrain import Pushes, floor_height, rough_floor
 from .obs import (
+    GYRO_OBS_SCALE,
     HEADING_DRIFT_DEG_PER_MIN,
     IMU_FUSION_TILT_DEG,
     IMU_MOUNT_ERROR_DEG,
@@ -224,7 +225,7 @@ class LocomotionEnv:
 
     def step(self, action: np.ndarray):
         a = np.clip(np.asarray(action, float), -1.0, 1.0)
-        base = self.gait.joint_targets(self.t, self.cmd)
+        base = self.gait.joint_targets(self.t, self.cmd, imu=self.imu)
         target = np.array([base[n] for n in self.act_names]) + self.cfg.action_scale * a
         target = np.clip(target, self.ctrl_lo, self.ctrl_hi)
         # same clamp as FeetechBus.safe_targets: the runtime cannot send larger steps either
@@ -323,6 +324,10 @@ class LocomotionEnv:
         )
         if self.cfg.randomize and self.rand.obs_noise:
             o[:-2] += self.rng.normal(0, self.rand.obs_noise, o.size - 2)
+        self.imu = (
+            o[0:3].copy(),
+            o[3:6] / GYRO_OBS_SCALE,
+        )  # the IMU reading, for the gait's balance feedback
         return o
 
 

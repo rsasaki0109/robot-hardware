@@ -76,3 +76,8 @@ gait:                     # open-loop walking pattern (rhw.control.biped), the b
   body_drop: 0.01         # m, walk slightly lower than the stand pose
   vx_max: 0.15            # m/s
   samples: 30             # table rows per period = period / control_dt (50 Hz)
+  balance:                # IMU feedback per leg joint [rad/rad of body tilt, rad per rad/s of gyro]
+    ankle_pitch: [0.3, 0.03]  # (rhw.control.biped). Tuned in sim on randomized actuators with the jig's
+    ankle_roll: [0.3, 0.03]   # calibration error: falls on a flat floor 65% -> 23% (48 episodes, 0.1 m/s).
+    hip_pitch: [0.2, 0.02]    # No help against 0.5 m/s pushes (needs stepping). Simulation only, UNVERIFIED
+    hip_roll: [-0.2, -0.02]

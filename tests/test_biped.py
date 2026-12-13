@@ -104,8 +104,51 @@ def test_policy_spec_carries_the_gait(hm1):
         for vx in (0.03, 0.1):
             a, b = g.joint_targets(t, vx), g2.joint_targets(t, vx)
             assert max(abs(a[j] - b[j]) for j in a) < 1e-5
+    imu = (np.array([0.05, -0.03, -0.998]), np.array([0.2, -0.1, 0.0]))
+    a, b = g.joint_targets(1.3, 0.1, imu=imu), g2.joint_targets(1.3, 0.1, imu=imu)
+    assert g2.params.balance == g.params.balance != ()  # the feedback gains travel with the table
+    assert max(abs(a[j] - b[j]) for j in a) < 1e-5
     with pytest.raises(ValueError):
         make_gait(robot)  # neither a model nor a table
+
+
+def test_balance_params_from_yaml_and_json():
+    p = BipedGaitParams.from_dict({"balance": {"ankle_roll": [0.3, 0.03], "ankle_pitch": [0.2, 0.0]}})
+    assert p.balance == (("ankle_pitch", 0.2, 0.0), ("ankle_roll", 0.3, 0.03))
+    assert BipedGaitParams.from_dict(json.loads(json.dumps({"balance": p.balance}))) == p
+    assert BipedGaitParams.from_dict({}).balance == ()  # older policy specs: no feedback
+    hash(p)  # part of the tabulation cache key
+
+
+@pytest.mark.slow
+def test_balance_feedback_signs(hm1):
+    """Leaning forward bends the ankles and the hips by the configured gains; level and still adds nothing;
+    no IMU reading (or no gains) leaves the table open loop."""
+    from dataclasses import replace
+
+    from rhw.control.biped import BipedGait
+
+    robot, m = hm1
+    g = BipedGait(robot, m)
+    gains = dict((n, (ka, kr)) for n, ka, kr in g.params.balance)
+    t, vx = 2.0, 0.1
+    q0 = g.joint_targets(t, vx)
+    level = g.joint_targets(t, vx, imu=(np.array([0.0, 0.0, -1.0]), np.zeros(3)))
+    assert all(abs(level[j] - q0[j]) < 1e-12 for j in q0)
+    th = 0.1
+    fwd = g.joint_targets(t, vx, imu=(np.array([np.sin(th), 0.0, -np.cos(th)]), np.array([0.0, 0.5, 0.0])))
+    for side in "LR":
+        for name in ("ankle_pitch", "hip_pitch"):
+            ka, kr = gains[name]
+            assert fwd[f"{side}_{name}"] - q0[f"{side}_{name}"] == pytest.approx(ka * th + kr * 0.5)
+        for name in ("ankle_roll", "hip_roll", "knee", "hip_yaw"):
+            assert fwd[f"{side}_{name}"] == pytest.approx(q0[f"{side}_{name}"])
+    assert fwd["L_shoulder_pitch"] == pytest.approx(q0["L_shoulder_pitch"])  # arms: no feedback
+    open_loop = BipedGait(robot, m, params=replace(g.params, balance=()))
+    q1 = open_loop.joint_targets(t, vx, imu=(np.array([np.sin(th), 0.0, -np.cos(th)]), np.zeros(3)))
+    assert all(abs(q1[j] - q0[j]) < 1e-12 for j in q0)
+    with pytest.raises(ValueError, match="no leg joint"):
+        BipedGait(robot, m, params=replace(g.params, balance=(("wrist", 1.0, 0.0),)))
 
 
 @pytest.mark.slow

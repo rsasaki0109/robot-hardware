@@ -19,6 +19,7 @@ TICK = 2 * np.pi / 4096  # rad per encoder tick (Feetech STS / Dynamixel X: 12 b
 HEADING_DRIFT_DEG_PER_MIN = (-2.0, 2.0)  # 4x the nominal drift, either direction
 IMU_FUSION_TILT_DEG = 2.5  # constant tilt error of the reported orientation (dynamic nominal)
 IMU_MOUNT_ERROR_DEG = 1.0  # ASSUMPTION: printed mount + board, per axis; check with `rhw hw imu`
+GYRO_OBS_SCALE = 0.25  # the observation holds gyro * this
 IMU_GYRO_NOISE = np.radians(3.1)  # rad/s, white noise with the datasheet accuracy as its SD
 IMU_LATENCY_S = 0.0066  # typical game rotation vector latency at 100 Hz (datasheet Fig. 6-15)
 
@@ -48,7 +49,7 @@ def observation(
     ph = 2 * np.pi * (t / period)
     parts = [
         gravity_body,
-        np.asarray(gyro_body) * 0.25,
+        np.asarray(gyro_body) * GYRO_OBS_SCALE,
         [command_vx * 4],
         np.asarray(q) - q_nominal,
         np.asarray(dq) * 0.1,

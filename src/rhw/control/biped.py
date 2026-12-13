@@ -18,7 +18,15 @@ Pattern (one gait period = two steps; step 0 has the LEFT foot in stance, step 1
 
 Joint angles are tabulated at ``samples`` points of one period for each speed of ``vx_grid`` and interpolated
 (linear in phase and speed). From rest the pattern is faded in over ``ramp_s`` in joint space, which is only
-approximately consistent with the pendulum (slow fade), and the speed rises over ``2 * ramp_s``. STATUS: simulation only, UNVERIFIED.
+approximately consistent with the pendulum (slow fade), and the speed rises over ``2 * ramp_s``.
+
+Balance feedback (``balance``, optional): the table alone has no feedback, and with the servo lag of the actuator
+model the robot leans back and falls often. Given the IMU reading, ``joint_targets`` adds to each leg joint whose
+name ends in ``<name>`` (e.g. ``ankle_pitch``) ``k_angle * angle + k_rate * rate``, with the body pitch
+(asin g_x, forward lean positive) and the gyro y rate for pitch joints, and the roll (-asin g_y) and the gyro x
+rate for roll joints: the ankle (and hip) strategy of a standing person. The gains are tuned in simulation on
+randomized actuators (see robots/hm1/params.yaml). It does not step to recover: pushes that move the capture point
+off the foot still tip the robot over. STATUS: simulation only, UNVERIFIED.
 """
 
 from __future__ import annotations
@@ -42,11 +50,18 @@ class BipedGaitParams:
     vx_max: float = 0.15  # m/s, largest tabulated speed
     vx_step: float = 0.025
     samples: int = 32  # table rows per period (= period / control_dt for the 50 Hz runtime)
+    # IMU feedback ((joint suffix, k_angle, k_rate), ...), rad per rad and rad per rad/s; () = open loop
+    balance: tuple = ()
 
     @staticmethod
     def from_dict(d: dict | None) -> BipedGaitParams:
         d = dict(d or {})
-        return BipedGaitParams(**{k: d[k] for k in BipedGaitParams.__dataclass_fields__ if k in d})
+        kw = {k: d[k] for k in BipedGaitParams.__dataclass_fields__ if k in d}
+        b = kw.get("balance") or ()
+        if isinstance(b, dict):  # params.yaml: {ankle_pitch: [k_angle, k_rate], ...}
+            b = [(k, *v) for k, v in b.items()]
+        kw["balance"] = tuple(sorted((str(n), float(ka), float(kr)) for n, ka, kr in b))
+        return BipedGaitParams(**kw)
 
     @property
     def period(self) -> float:
@@ -216,6 +231,13 @@ class BipedGait:
             self.vx_grid, self.table, self.info = _CACHE[key]
         self.period = self.params.period
         self.step_height = self.params.step_height
+        legs = [j for js in robot.meta["biped"]["legs"].values() for j in js]
+        self.balance = []  # (joint index, pitch?, k_angle, k_rate)
+        for name, ka, kr in self.params.balance:
+            hit = [self.joints.index(j) for j in legs if j.endswith("_" + name) and j in self.joints]
+            if not hit:
+                raise ValueError(f"balance gain for {name!r}: no leg joint ends in _{name}")
+            self.balance += [(i, "pitch" in name, ka, kr) for i in hit]
 
     def to_spec(self) -> dict:
         """The table as JSON data (stored in policy files and websim.json)."""
@@ -273,11 +295,26 @@ class BipedGait:
         a = float(np.clip(t / r, 0.0, 1.0))
         return a * a * (3 - 2 * a), float(np.clip(t / (2 * r), 0.0, 1.0))
 
-    def joint_targets(self, t: float, vx: float = 0.0, vy: float = 0.0) -> dict[str, float]:
+    def balance_offsets(self, gravity_body, gyro_body) -> np.ndarray:
+        """Joint offsets of the balance feedback (``self.joints`` order) for one IMU reading."""
+        dq = np.zeros(len(self.joints))
+        if not self.balance:
+            return dq
+        g = np.asarray(gravity_body, float)
+        pitch = float(np.arcsin(np.clip(g[0], -1.0, 1.0)))
+        roll = float(-np.arcsin(np.clip(g[1], -1.0, 1.0)))
+        for i, is_pitch, ka, kr in self.balance:
+            dq[i] += ka * pitch + kr * gyro_body[1] if is_pitch else ka * roll + kr * gyro_body[0]
+        return dq
+
+    def joint_targets(self, t: float, vx: float = 0.0, vy: float = 0.0, imu=None) -> dict[str, float]:
+        """``imu``: (gravity in the body frame, gyro rad/s) as the IMU reports them, for the balance feedback;
+        None runs the table open loop."""
         a, b = self.start_factors(t)
         q = self._table_q(t, b * vx)
+        fb = self.balance_offsets(*imu) if imu is not None else np.zeros(len(self.joints))
         out = {}
-        for i, n in enumerate(self.joints):
+        for i, n in enumerate(self.joints):  # the feedback is not faded in: it also balances the start
             qs = self.q_stand.get(n, 0.0)
-            out[n] = qs + a * (q[i] - qs)
+            out[n] = qs + a * (q[i] - qs) + fb[i]
         return out

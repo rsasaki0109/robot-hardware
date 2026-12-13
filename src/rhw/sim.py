@@ -86,7 +86,9 @@ def walk_test(
     ramp = 1.0
     while t < duration:
         cmd = vx * min(1.0, t / ramp)
-        for name, q in gait.joint_targets(t, cmd).items():
+        R = d.xmat[m.jnt_bodyid[0]].reshape(3, 3)  # base body (free joint): an ideal IMU
+        imu = (R.T @ np.array([0.0, 0.0, -1.0]), d.qvel[3:6].copy())
+        for name, q in gait.joint_targets(t, cmd, imu=imu).items():
             d.ctrl[act_idx[name]] = q
         for _ in range(substeps):
             mujoco.mj_step(m, d)

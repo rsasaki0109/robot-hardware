@@ -88,6 +88,14 @@ export class WebSim {
     const env = (spec && spec.env) || {};
     this.actionScale = env.action_scale ?? this.cfg.action_scale;
     this.observeHeading = env.observe_heading ?? false;
+    // rhw.control.biped balance feedback: the policy's own gait gains, else the current design's
+    const bal = (spec && spec.gait && spec.gait.params && spec.gait.params.balance) || this.cfg.balance || [];
+    this.balance = [];
+    for (const [name, ka, kr] of bal) {
+      for (const jn of this.cfg.leg_joints || []) {
+        if (jn.endsWith("_" + name)) this.balance.push([this.cfg.joints.indexOf(jn), name.includes("pitch"), ka, kr]);
+      }
+    }
     if (spec) {
       if (Math.abs((env.period ?? this.cfg.period) - this.cfg.period) > 1e-9) throw new Error("policy gait period differs");
       this.polIdx = spec.actuators.map((n) => this.cfg.joints.indexOf(n));
@@ -164,6 +172,15 @@ export class WebSim {
         const q = (1 - h) * q0 + h * r1[j];
         return cfg.q_nominal[j] + r * (q - cfg.q_nominal[j]);
       });
+    }
+    if (this.balance.length) {
+      // BipedGait.balance_offsets with an ideal IMU (the browser sim has no IMU error), not faded in
+      const g = this.gravityBody();
+      const pitch = Math.asin(clip(g[0], -1, 1)), roll = -Math.asin(clip(g[1], -1, 1));
+      base = base.slice();
+      for (const [j, isPitch, ka, kr] of this.balance) {
+        base[j] += isPitch ? ka * pitch + kr * d.qvel[4] : ka * roll + kr * d.qvel[3];
+      }
     }
     const res = new Array(n).fill(0);
     let a = this.lastAction;

@@ -101,6 +101,10 @@ def websim_json(robot, out: Path) -> dict | None:
         "fall_tilt_deg": 45.0,
         "fall_height_m": float(robot.meta.get("fall_height", 0.04)),
         "vx_grid": vx_grid,
+        # bipeds: the gait's IMU balance feedback (rhw.control.biped.BipedGait.balance_offsets), applied by the
+        # browser to the leg joints in ``leg_joints`` whose name ends in _<name>; a policy brings its own gains
+        "balance": [list(b) for b in gait.params.balance] if biped else [],
+        "leg_joints": [j for js in robot.meta["biped"]["legs"].values() for j in js] if biped else [],
         "trot": trot,  # [vx][k][joint] rad at t = k * control_dt
         "policies": policies,
     }
