@@ -58,7 +58,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends ros-jazzy-ros2-control ros-jazzy-ros2-controllers \
-            python3-venv python3-colcon-common-extensions g++
+            python3-venv python3-colcon-common-extensions g++ libgl1 libglu1-mesa libegl1 libxrender1 libxext6 libx11-6
       - name: rhw in a venv (ROS keeps the system Python)
         run: python3 -m venv /opt/rhw && /opt/rhw/bin/pip install -e ".[dev]"
       - name: Generate q1_description
