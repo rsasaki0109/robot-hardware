@@ -74,7 +74,9 @@ Lateral sway tilts both legs the same way, so it is not affected by this limit.
 - **Rough floor.** The gate's stress push is now scaled to the robot (0.332 m/s for HM1, see
   `rhw.terrain.standard_push`), but the floor relief stays the same 25 mm for every robot, and HM1 falls on it:
   0/10 stress runs for every policy so far. Raising the step height did not help; the long rigid sole tilting
-  on the bumps is the suspected cause (the sim does not model the TPU sole's compliance).
+  on the bumps tilts the stance foot beyond what the +-0.3 rad ankle roll can absorb. Corner pads or a shorter sole
+  did not help in simulation, and a deeper crouch for a higher step exceeds the +-1.0 rad ankle pitch. Crossing
+  this floor needs a leg redesign with more ankle range (docs/architecture.md §22).
 - The calibration jig is coarse (2.7 deg worst case, see above).
 - The arms are simple (3 DoF, no hand). The trunk layout (Pi, battery, adapter, buck) is a placement study:
   the cable routing and the cover fastening are not designed.
