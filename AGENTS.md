@@ -74,7 +74,7 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
   derived from the catalog/sysid), an ARS trainer (linear) and a PPO trainer (MLP, PyTorch for training only).
   `rl/warp_env.py` is the same task batched on MuJoCo Warp (GPU backend; keep it in step with `rl/env.py`,
   `tests/test_warp_env.py` compares them). `rhw.terrain` holds the rough floor and pushes used in training and in
-  the gate's stress runs. Policies run with numpy (`rl/policy.py`), are sim-only and UNVERIFIED. A committed policy
+  the gate's stress runs (the push is scaled per robot, `rhw.terrain.standard_push`; milder conditions fail the gate). Policies run with numpy (`rl/policy.py`), are sim-only and UNVERIFIED. A committed policy
   (`robots/<r>/policies/*.json`) must pass the emulator gate; a design change makes `policy.<name>` warn.
 - `src/rhw/runtime.py` runs a policy on the servo bus (jig calibration, ramp, 50 Hz loop, tilt stop). It runs on
   the emulator only. On hardware, `rhw.bringup.guided_run` is the only path: an operator confirms each physical

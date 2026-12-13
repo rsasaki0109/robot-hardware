@@ -71,6 +71,10 @@ Lateral sway tilts both legs the same way, so it is not affected by this limit.
   committed. A prototype of capture-point stepping (not in the code) lowered stress-run falls
   only from 96% to 85% with velocity estimated from leg kinematics, and to 62% even with the true velocity: see
   docs/architecture.md §22.
+- **Rough floor.** The gate's stress push is now scaled to the robot (0.332 m/s for HM1, see
+  `rhw.terrain.standard_push`), but the floor relief stays the same 25 mm for every robot, and HM1 falls on it:
+  0/10 stress runs for every policy so far. Raising the step height did not help; the long rigid sole tilting
+  on the bumps is the suspected cause (the sim does not model the TPU sole's compliance).
 - The calibration jig is coarse (2.7 deg worst case, see above).
 - The arms are simple (3 DoF, no hand). The trunk layout (Pi, battery, adapter, buck) is a placement study:
   the cable routing and the cover fastening are not designed.
