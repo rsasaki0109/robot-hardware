@@ -206,6 +206,17 @@ def jig_tolerance(robot) -> float:
     return 2.0 * fx[0].max_angle_error
 
 
+def _at_least_fixed_stress(conditions: dict | None) -> bool:
+    from .runtime import DEFAULT_STRESS
+
+    if not conditions:
+        return False
+    return (
+        conditions["terrain_m"] >= DEFAULT_STRESS.terrain_m - 1e-9
+        and conditions["push_dv"] >= DEFAULT_STRESS.push_dv - 1e-9
+    )
+
+
 def check_gate(spec: dict, robot, command_vx: float, duration: float) -> dict:
     """A policy may move hardware only within what passed the emulator gate."""
     from .rl.policy import design_digest
@@ -216,6 +227,12 @@ def check_gate(spec: dict, robot, command_vx: float, duration: float) -> dict:
         "gate_stress_tested": bool(
             g.get("stress_tested")
         ),  # gates recorded before the stress runs do not count
+        # gates recorded before the per-robot standard: the fixed conditions of that time count
+        "gate_stress_at_least_standard": bool(
+            g.get(
+                "stress_at_least_standard", _at_least_fixed_stress((g.get("stress") or {}).get("conditions"))
+            )
+        ),
         "trained_on_current_design": spec.get("design_digest") == design_digest(robot),
         "same_command_as_gate": g.get("command_vx") is not None and abs(command_vx - g["command_vx"]) < 1e-9,
         "no_longer_than_gate": g.get("duration_s") is not None and duration <= g["duration_s"] + 1e-9,

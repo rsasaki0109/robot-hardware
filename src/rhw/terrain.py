@@ -7,7 +7,9 @@ local relief ``height_m``), flat near the origin so the robot can be put down an
 ``Pushes`` changes the base velocity at random times, as a shove from a person or a collision would.
 
 The amplitudes are ASSUMPTIONS about an indoor floor (thresholds, cables, rugs) and a gentle shove, not
-measurements.
+measurements. The shove is scaled to the robot (``standard_push``): the same push is much harder for a tall robot
+on small feet than for a low one on a wide stance, so the gate's stress push is the one that moves the capture
+point by the same multiple (``CAPTURE_RATIO``) of the robot's support margin.
 """
 
 from __future__ import annotations
@@ -86,3 +88,74 @@ class Pushes:
         self.next_t = t + self.rng.uniform(*self.interval_s)
         self.count += 1
         return True
+
+
+# ASSUMPTION: the gate's stress push moves the instantaneous capture point (dv / omega0, omega0 = sqrt(g / h))
+# by this multiple of the support margin (distance from the CoM to the nearest edge of the support polygon in
+# the stand pose). Chosen so that Q1, on which the stress test was first set (0.5 m/s), keeps 0.5 m/s.
+CAPTURE_RATIO = 0.966
+
+
+def _hull(points: np.ndarray) -> np.ndarray:
+    """Convex hull (counter-clockwise) of 2D points, Andrew's monotone chain."""
+    pts = sorted(map(tuple, np.round(points, 9)))
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lo: list = []
+    up: list = []
+    for p in pts:
+        while len(lo) >= 2 and cross(lo[-2], lo[-1], p) <= 0:
+            lo.pop()
+        lo.append(p)
+    for p in reversed(pts):
+        while len(up) >= 2 and cross(up[-2], up[-1], p) <= 0:
+            up.pop()
+        up.append(p)
+    return np.array(lo[:-1] + up[:-1])
+
+
+def support_margin(polygon: np.ndarray, point: np.ndarray) -> float:
+    """Distance from ``point`` (inside) to the nearest edge of the convex ``polygon`` (counter-clockwise)."""
+    d = []
+    for a, b in zip(polygon, np.roll(polygon, -1, axis=0)):
+        e = b - a
+        d.append(float((e[0] * (point[1] - a[1]) - e[1] * (point[0] - a[0])) / np.linalg.norm(e)))
+    return min(d)
+
+
+def standard_push(robot, m: mujoco.MjModel, base_dv_ratio: float = CAPTURE_RATIO) -> dict:
+    """The gate's stress push for this robot (m/s) and how it was derived: CoM height h and position in the
+    ``stand`` keyframe of the MuJoCo model, the support polygon of the ground-contact sites (``foot``, ``toe_*``,
+    ``heel_*`` at the lowest level) in the stand pose. push = CAPTURE_RATIO * omega0 * margin."""
+    from .model import site_positions
+
+    d = mujoco.MjData(m)
+    mujoco.mj_resetDataKeyframe(m, d, m.key("stand").id)
+    mujoco.mj_forward(m, d)
+    base = int(m.jnt_bodyid[0])
+    com = d.subtree_com[base] - d.xpos[base]  # base frame (the stand pose is level)
+    h = float(d.subtree_com[base][2] - floor_height(m, *d.subtree_com[base][:2]))
+    sites = site_positions(robot, robot.poses["stand"])
+    pts = {
+        k: v
+        for k, v in sites.items()
+        if k.split("/")[-1] == "foot" or k.split("/")[-1].startswith(("toe", "heel"))
+    }
+    if not pts:
+        raise ValueError(f"{robot.name}: no foot/toe/heel sites to define the support polygon")
+    zmin = min(v[2] for v in pts.values())
+    poly = _hull(np.array([v[:2] for v in pts.values() if v[2] < zmin + 0.003]))
+    if len(poly) < 3:
+        raise ValueError(f"{robot.name}: the ground-contact sites do not span a support polygon")
+    margin = support_margin(poly, com[:2])
+    if margin <= 0:
+        raise ValueError(f"{robot.name}: the CoM is outside the support polygon in the stand pose")
+    omega0 = float(np.sqrt(9.81 / h))
+    return {
+        "push_dv": round(base_dv_ratio * omega0 * margin, 3),
+        "com_height_m": round(h, 4),
+        "support_margin_m": round(margin, 4),
+        "capture_ratio": base_dv_ratio,
+    }

@@ -322,7 +322,7 @@ def cmd_sysid_demo(a) -> int:
 
 def cmd_run(a) -> int:
     """Run a trained policy through the real driver stack: guided bring-up on hardware, or the emulator."""
-    from .runtime import Stress, rehearse
+    from .runtime import DEFAULT_STRESS, Stress, rehearse, standard_stress
 
     if not a.emulate:
         if not a.ack:
@@ -375,7 +375,14 @@ def cmd_run(a) -> int:
         a.duration,
         a.torque_limit,
         baseline=a.baseline,
-        stress=None if a.no_stress else Stress(a.stress_terrain, a.stress_push),
+        stress=None
+        if a.no_stress
+        else "standard"
+        if a.stress_terrain is None and a.stress_push is None
+        else Stress(
+            DEFAULT_STRESS.terrain_m if a.stress_terrain is None else a.stress_terrain,
+            standard_stress(robot, build_dir)[0].push_dv if a.stress_push is None else a.stress_push,
+        ),
     )
     print(json.dumps(out if len(seeds) > 1 else out["runs"][0], indent=1))
     if "gate" in out and a.record:  # store the emulator gate result in the policy file itself
@@ -640,9 +647,18 @@ def main(argv=None) -> int:
     r.add_argument("--baseline", action="store_true", help="also run the open-loop trot and apply the gate")
     r.add_argument("--record", action="store_true", help="write the gate result into the policy file")
     r.add_argument(
-        "--stress-terrain", type=float, default=0.025, help="gate stress runs: rough floor relief (m)"
+        "--stress-terrain",
+        type=float,
+        default=None,
+        help="gate stress runs: rough floor relief (m); default the standard 0.025. Milder fails the gate",
     )
-    r.add_argument("--stress-push", type=float, default=0.5, help="gate stress runs: push kicks (m/s)")
+    r.add_argument(
+        "--stress-push",
+        type=float,
+        default=None,
+        help="gate stress runs: push kicks (m/s); default the robot's standard (rhw.terrain.standard_push). "
+        "Milder fails the gate",
+    )
     r.add_argument(
         "--no-stress", action="store_true", help="skip the stress runs (the gate then fails: stress_tested)"
     )

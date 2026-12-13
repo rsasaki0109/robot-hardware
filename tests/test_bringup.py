@@ -121,6 +121,16 @@ def test_check_gate(setup):
     }
     assert not check_gate(spec, robot, 0.15, 10.0)["gate_stress_tested"]  # recorded before the stress runs
     spec["gate"]["stress_tested"] = True
+    assert not check_gate(spec, robot, 0.15, 10.0)["gate_stress_at_least_standard"]  # no conditions recorded
+    spec["gate"]["stress"] = {
+        "conditions": {"terrain_m": 0.025, "push_dv": 0.5}
+    }  # before the per-robot standard
+    assert all(check_gate(spec, robot, 0.15, 10.0).values())
+    spec["gate"]["stress"] = {"conditions": {"terrain_m": 0.025, "push_dv": 0.3}}
+    assert not check_gate(spec, robot, 0.15, 10.0)["gate_stress_at_least_standard"]
+    spec["gate"]["stress_at_least_standard"] = (
+        True  # recorded by a gate that compared with the robot's standard
+    )
     assert all(check_gate(spec, robot, 0.15, 10.0).values())
     assert not check_gate(spec, robot, 0.2, 10.0)["same_command_as_gate"]
     assert not check_gate(spec, robot, 0.15, 30.0)["no_longer_than_gate"]

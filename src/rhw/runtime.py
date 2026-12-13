@@ -188,13 +188,25 @@ def write_log(path: Path, rows: list[dict], meta: dict) -> None:
 @dataclass(frozen=True)
 class Stress:
     """Disturbances for the gate's stress runs (rhw.terrain): rough floor relief and push kicks. ASSUMPTIONS
-    (an indoor floor with thresholds and cables, a firm shove), larger than the trot handles reliably."""
+    (an indoor floor with thresholds and cables, a firm shove), larger than the trot handles reliably. The
+    standard for a robot is ``standard_stress``: the floor is the same for every robot, the shove is scaled to
+    its CoM height and support margin (rhw.terrain.standard_push)."""
 
     terrain_m: float = 0.025
     push_dv: float = 0.5
 
 
-DEFAULT_STRESS = Stress()
+DEFAULT_STRESS = Stress()  # the floor and, for Q1, the shove: see standard_stress
+
+
+def standard_stress(robot: Robot, build_dir: Path) -> tuple[Stress, dict]:
+    """The gate's stress conditions for this robot, and the derivation of its push."""
+    import mujoco
+
+    from .terrain import standard_push
+
+    info = standard_push(robot, mujoco.MjModel.from_xml_path(str(Path(build_dir) / "scene.xml")))
+    return Stress(DEFAULT_STRESS.terrain_m, info["push_dv"]), info
 
 
 def rehearse_once(
@@ -289,11 +301,16 @@ def rehearse(
     duration: float = 10.0,
     torque_limit: float | None = None,
     baseline: bool = False,
-    stress: Stress | None = DEFAULT_STRESS,
+    stress: Stress | None | str = "standard",
 ) -> dict:
     """``rehearse_once`` over several emulated robots; with ``baseline`` the zero policy (open-loop trot) too,
-    on the flat floor and, unless ``stress`` is None, under the stress disturbances, and the gate."""
+    on the flat floor and, unless ``stress`` is None, under the stress disturbances, and the gate.
+    ``stress="standard"`` uses this robot's standard (``standard_stress``); the gate compares any other
+    conditions with it."""
 
+    standard, derivation = standard_stress(robot, build_dir)
+    if stress == "standard":
+        stress = standard
     log_dir = Path(build_dir) / "runs"
     runs = [
         rehearse_once(robot, build_dir, policy_json, s, command_vx, duration, torque_limit, log_dir)
@@ -325,6 +342,7 @@ def rehearse(
             ]
             st = out["stress"] = {
                 "conditions": dataclasses.asdict(stress),
+                "standard": {**dataclasses.asdict(standard), "push_derivation": derivation},
                 "policy": _aggregate(ps, command_vx),
                 "open_loop_trot": _aggregate(bs, command_vx),
             }
@@ -339,7 +357,8 @@ def gate(policy: dict, trot: dict, stress: dict | None = None) -> dict:
     """A policy may go to hardware only if, on the emulated robots, it never does worse than the open-loop trot:
     it completes every run, tracks the commanded speed at least as well and drifts sideways no more; and under
     the stress disturbances (rough floor, shoves) it finishes most runs and at least as many as the trot.
-    Without stress results the gate fails (``stress_tested``)."""
+    Without stress results, or with conditions milder than the robot's standard (``standard_stress``), the gate
+    fails (``stress_tested``, ``stress_at_least_standard``)."""
     checks = {
         "trained_on_current_design": policy["params_match"],
         "completes_all_runs": policy["completed"] == policy["runs"],
@@ -350,6 +369,10 @@ def gate(policy: dict, trot: dict, stress: dict | None = None) -> dict:
     }
     if stress is not None:
         sp, sb = stress["policy"], stress["open_loop_trot"]
+        c, std = stress["conditions"], stress.get("standard") or dataclasses.asdict(DEFAULT_STRESS)
+        checks["stress_at_least_standard"] = (
+            c["terrain_m"] >= std["terrain_m"] - 1e-9 and c["push_dv"] >= std["push_dv"] - 1e-9
+        )
         checks["stress_completes_most_runs"] = sp["completed"] >= STRESS_MIN_COMPLETION * sp["runs"]
         checks["stress_no_fewer_completions_than_trot"] = sp["completed"] >= sb["completed"]
     return {"pass": all(checks.values()), **checks}
