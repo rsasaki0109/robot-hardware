@@ -68,7 +68,9 @@ Lateral sway tilts both legs the same way, so it is not affected by this limit.
   simulation with randomized actuators it cuts flat-floor falls from 65% to 23%, and a PPO residual on top of it
   (`ppo_d`) passes every flat-floor check of the emulator gate. 0.5 m/s pushes still tip it over in every stress
   run (they move the capture point beyond the foot; recovering needs a step), so the gate fails and no policy is
-  committed.
+  committed. A prototype of capture-point stepping (not in the code) lowered stress-run falls
+  only from 96% to 85% with velocity estimated from leg kinematics, and to 62% even with the true velocity: see
+  docs/architecture.md §22.
 - The calibration jig is coarse (2.7 deg worst case, see above).
 - The arms are simple (3 DoF, no hand). The trunk layout (Pi, battery, adapter, buck) is a placement study:
   the cable routing and the cover fastening are not designed.
