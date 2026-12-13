@@ -54,6 +54,8 @@ class WarpVecEnv:
         device: str = "cpu",
         seed: int = 0,
     ):
+        if cfg is not None and cfg.calib_scale > 0:
+            raise NotImplementedError("calibration-error randomization runs on the CPU backend only")
         if robot.meta.get("biped"):
             raise NotImplementedError(
                 "the Warp backend supports quadrupeds (tabulated trot) only; use --backend cpu"

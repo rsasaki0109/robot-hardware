@@ -11,7 +11,9 @@ Steps, each refused unless its checks pass; any refusal or error leaves torque O
     1 on_jig      robot seated on the calibration jig -> offsets from the jig must agree with hardware.yaml
                   within 2x the jig's worst-case angle error (catches a slipped horn or a badly seated robot)
     2 on_floor    robot on the floor, torque off -> upright-ish, still, joints inside their limits
+                  (biped: on_floor_held, a person holds the trunk upright; the legs are limp)
     3 stand       torque on at the hardware.yaml limit, ramp to the stand pose, hold -> joints track, upright
+                  (biped: still held, then `release`: the person lets go -> it stands on its own)
     4 walk        policy loop; tilt stop; low-battery stop (voltage read through the servos)
     5 finish      back to stand, operator supports the robot, torque off
 
@@ -69,11 +71,15 @@ class ConsoleOperator:
 @dataclass
 class EmulatedOperator:
     """Does what the instructions say, on the emulated plant. ``decline`` refuses at that step;
-    ``misseat`` (joint -> rad) puts the robot on the jig with those joints off their seat."""
+    ``misseat`` (joint -> rad) puts the robot on the jig with those joints off their seat. ``seat_errors``
+    (joint -> rad, see ``jig_seat_errors``) seats it like a real jig would: every joint off the nominal pose by
+    a random amount within the jig's worst-case error for it, so the calibration carries that error."""
 
     plant: object
     decline: str | None = None
     misseat: dict = field(default_factory=dict)
+    seat_errors: dict | None = None
+    seat_seed: int = 0
     transcript: list = field(default_factory=list)
     pushes: object = None  # rhw.terrain.Pushes: shoves the robot while it walks (stress test)
     push_seed: int = 0
@@ -88,10 +94,24 @@ class EmulatedOperator:
             return False
         if step == "on_jig":
             self.plant.reset("calib")
+            seat_on_jig(self.plant, self.seat_errors, self.seat_seed)
             for joint, d in self.misseat.items():
                 self.plant.d.qpos[self.plant.m.jnt_qposadr[self.plant.m.joint(joint).id]] += d
         elif step == "on_floor":
             self.plant.reset("stand")  # put down on its feet, limp: it folds onto its belly during the settle
+        elif step == "on_floor_held":  # biped: stood on its feet, the trunk held upright by hand
+            plant = self.plant
+            plant.reset("stand")
+            q0 = plant.d.qpos[:7].copy()
+
+            def hold():
+                plant.d.qpos[:7] = q0
+                plant.d.qvel[:6] = 0.0
+
+            self._hold = hold
+            plant.hooks.append(hold)
+        elif step == "release" and getattr(self, "_hold", None) in self.plant.hooks:
+            self.plant.hooks.remove(self._hold)
         elif step == "walk" and self.pushes is not None:
             import numpy as np
 
@@ -159,6 +179,25 @@ class _Stop(Exception):
     pass
 
 
+def jig_seat_errors(robot) -> dict[str, float]:
+    """Per-joint worst-case angle error (rad) of the robot's calibration jig (checks.fixture_angle_errors)."""
+    from .checks import fixture_angle_errors
+
+    fx = [f for f in robot.fixtures if "calib" in f.name]
+    if not fx:
+        raise ValueError(f"{robot.name} has no calibration fixture")
+    return fixture_angle_errors(robot, fx[0])["joints"]
+
+
+def seat_on_jig(plant, seat_errors: dict | None, seed: int) -> None:
+    """Emulator: the robot sits on the jig with each joint off the nominal pose, uniform within its bound."""
+    if not seat_errors:
+        return
+    rng = np.random.default_rng(seed)
+    for joint, b in sorted(seat_errors.items()):
+        plant.d.qpos[plant.m.jnt_qposadr[plant.m.joint(joint).id]] += rng.uniform(-b, b)
+
+
 def jig_tolerance(robot) -> float:
     """Two seatings on the jig may differ by twice its worst-case angle error."""
     fx = [f for f in robot.fixtures if "calib" in f.name]
@@ -200,6 +239,7 @@ def guided_run(
     res = BringupResult()
     ctrl = PolicyController(robot, policy_json, command_vx)
     stand = robot.poses["stand"]
+    biped = bool(robot.meta.get("biped"))
 
     def need(cond: bool, name: str, detail: str = "") -> None:
         res.checks[name] = bool(cond)
@@ -275,11 +315,19 @@ def guided_run(
         res.offsets = {n: round(float(v), 5) for n, v in new.items()}
 
         # 2 floor
-        ask(
-            "on_floor",
-            "Lift the robot off the jig and put it on the floor on its feet; it will fold down. Clear 2 m ahead. "
-            "Keep the battery switch within reach.",
-        )
+        if biped:  # a limp humanoid cannot stand: a person holds the trunk until it stands on its own
+            ask(
+                "on_floor_held",
+                "Lift the robot off the jig and stand it on the floor on its feet, holding the trunk upright with "
+                "both hands (the legs are limp). Keep holding until you are asked to let go. Clear 2 m ahead. "
+                "Keep the battery switch within reach.",
+            )
+        else:
+            ask(
+                "on_floor",
+                "Lift the robot off the jig and put it on the floor on its feet; it will fold down. Clear 2 m "
+                "ahead. Keep the battery switch within reach.",
+            )
         t_floor = clock.now()
         while True:  # it folds down after being put on the floor: wait until body and joints are at rest
             qa = bus.read_positions()
@@ -312,7 +360,8 @@ def guided_run(
         # 3 stand
         ask(
             "stand",
-            f"Torque ON at {torque_limit:.0%} of stall; the robot stands up over {RAMP_S:.0f} s. Hands clear.",
+            f"Torque ON at {torque_limit:.0%} of stall; the robot stands up over {RAMP_S:.0f} s. "
+            + ("Keep holding the trunk, fingers clear of the joints." if biped else "Hands clear."),
         )
         bus.set_torque(True, torque_limit)
         ramp(bus, imu, clock, stand, ctrl.dt, RAMP_S)
@@ -322,6 +371,11 @@ def guided_run(
         res.measured.update(stand_joint_error_rad=round(err, 3), stand_tilt_deg=round(tilt, 1))
         need(err < STAND_MAX_JOINT_ERROR_RAD, "stand_tracks", f"max joint error {err:.2f} rad")
         need(tilt < STAND_MAX_TILT_DEG, "stand_upright", f"tilt {tilt:.0f} deg")
+        if biped:
+            ask("release", "Let go slowly and keep your hands close: it must stand on its own.")
+            tilt, rate = settle(0.0, HOLD_S)
+            res.measured.update(release_tilt_deg=round(tilt, 1), release_gyro_rad_s=round(rate, 3))
+            need(tilt < STAND_MAX_TILT_DEG, "stands_unsupported", f"tilt {tilt:.0f} deg")
 
         # 4 walk
         ask("walk", f"Walk {duration:.0f} s at {command_vx:.2f} m/s. It stops itself above 45 deg of tilt.")
@@ -355,11 +409,13 @@ def guided_run(
     return res
 
 
-def emulate_saved_calibration(sess, robot) -> None:
+def emulate_saved_calibration(sess, robot, seat_errors: dict | None = None, seed: int = 0) -> None:
     """Emulator stand-in for an earlier `rhw hw calibrate <robot> --pose calib --write`: the session's
-    hardware.yaml offsets become the jig calibration (in memory only)."""
+    hardware.yaml offsets become the jig calibration (in memory only), with ``seat_errors`` as in
+    ``EmulatedOperator``."""
     from .hw import calibrate
 
     sess.plant.reset("calib")
+    seat_on_jig(sess.plant, seat_errors, seed)
     new = calibrate(sess.bus, robot.poses["calib"])
     sess.bus.joints = {n: ft.JointMap(j.id, j.sign, new[n]) for n, j in sess.bus.joints.items()}

@@ -12,7 +12,7 @@ the left side in base coordinates at the zero pose and translated into link fram
 mirror image. Joint axes are +x / +y / +z for both sides; hardware.yaml signs map them to the servos.
 
 STATUS: UNVERIFIED. Not printed or assembled. First design iteration: kinematics, masses, clearances and
-standing in simulation are checked; walking is not designed yet.
+standing and walking in simulation and the calibration jig are checked (rhw check hm1).
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from __future__ import annotations
 from functools import partial
 
 import numpy as np
-from build123d import Box, Plane, Pos, mirror
+from build123d import Box, Cylinder, Plane, Pos, Rot, mirror
 
 from rhw.cadlib import (
     box_visual,
@@ -33,7 +33,18 @@ from rhw.cadlib import (
 )
 from rhw.catalog import Catalog
 from rhw.geometry import Pose, frame_from_xz
-from rhw.model import Collision, Joint, Link, PrintedPart, PurchasedPart, Robot
+from rhw.model import (
+    Collision,
+    Fixture,
+    Joint,
+    Link,
+    Locator,
+    PartError,
+    PrintedPart,
+    PurchasedPart,
+    Robot,
+    site_positions,
+)
 
 MM = 1e-3
 EX, EY, EZ = np.eye(3)
@@ -180,7 +191,23 @@ class HM1Geometry:
                     part -= mirror(h, Plane.XZ) if sy < 0 else h
         for sy in (1, -1):  # cable pass-throughs to the legs
             part -= _box(-6, 6, sy * hy - 6, sy * hy + 6, -1, w + 1)
-        return part
+        return part - self.pelvis_pin_holes()
+
+    def pelvis_pin_holes(self):
+        """Holes for the calibration-jig pins in the pelvis floor: round at ``calib.pins[0]``, a slot along the
+        line to ``calib.pins[1]`` (so the pair locates x, y and yaw without over-constraining)."""
+        cp = self.p["calib"]
+        r = cp["pin_d"] / 2 + cp["locate_clearance"]
+        (x0, y0), (x1, y1) = cp["pins"]
+        h = self.wall + 2
+        holes = Pos(x0, y0, h / 2 - 1) * Cylinder(r, h)
+        u = np.array([x1 - x0, y1 - y0]) / np.hypot(x1 - x0, y1 - y0)
+        slot_len = 3.0
+        for s in (-slot_len / 2, slot_len / 2):
+            holes += Pos(x1 + s * u[0], y1 + s * u[1], h / 2 - 1) * Cylinder(r, h)
+        ang = float(np.degrees(np.arctan2(u[1], u[0])))
+        holes += Pos(x1, y1, h / 2 - 1) * Rot(0, 0, ang) * Box(slot_len, 2 * r, h)
+        return holes
 
     def back_cover(self):
         xd, yw, zt, w = self.xd, self.yw, self.zt, self.wall
@@ -288,6 +315,124 @@ class HM1Geometry:
         y_in = y_e + self.ht
         hand = _box(x_e - 12, x_e + 12, y_in - 18, y_in, z_e - fl - 10, z_e - fl + 14)
         return plate + hand - self.horn_holes("elbow")
+
+    # ---- calibration jig (tooling, not part of the robot) -----------------------------------------
+    # Base frame (mm), robot in pose `calib` (sitting). The robot is lowered onto the jig from above, so the jig
+    # may only touch the robot from below where nothing of the robot is underneath: the pelvis floor in the
+    # strip between the legs, the soles and the hand blocks. Pedestal behind the heels (walls), split at
+    # mid-height for a 220 mm bed (tongues in grooves along the side walls + 4 M3 bolts).
+    def jig_layout(self, sites: dict) -> dict:
+        """Derived jig dimensions from the left-side site positions in pose `calib` (mm)."""
+        cp, so = self.p["calib"], self.sole
+        sc, t = cp["sole_clearance"], cp["wall"]
+        sole = np.array(sites["sole"])
+        xh, yh, zh = sites["hand"]
+        zg = float(sole[:, 2].min())
+        xs0, xs1 = float(sole[:, 0].min()), float(sole[:, 0].max())
+        ys0, ys1 = float(sole[:, 1].min()), float(sole[:, 1].max())
+        cup = (12.0 + sc + t, 9.0 + sc + t)  # hand block 24 x 18 (forearm()) + clearance + wall
+        x0 = min(xh - cup[0] - 3.0, xs0 - sc - t - 40.0)  # the cup is pitched with the forearm
+        # hip-pitch cups (on the hip-roll bracket, they do not move with hip pitch) hang over the pedestal
+        z_cup = self.servo["hip_pitch"][0][2] - self.hw - self.cw
+        y_pitch_in = self.servo["hip_pitch"][0][1] - self.H - self.cw  # inner face of the hip-pitch cups
+        return {
+            "zg": zg,
+            "x0": x0,
+            "x1": xs1 + sc + t,  # plate front
+            "xp": xs0 - sc - t,  # pedestal front = heel pocket wall
+            "Y": yh + cup[1],  # half width (hand cups)
+            "z_top": z_cup - 8.0,  # top of the wide pedestal
+            "zs": round((zg + z_cup) / 2),  # split plane
+            "hand": (float(xh), float(yh), float(zh)),
+            "cup": cup,
+            "sole": (xs0, xs1, ys0, ys1),
+            "zw": zg + so["pad"] + 3.0,  # pocket walls hold 3 mm of the sole edge
+            "neck_x": (-(self.xd - self.wall) + 0.2, -8.0),  # pelvis floor behind the hip-pitch axes
+            "neck_y": min(y_pitch_in, ys0 + 50) - 1.5,
+            "spine_y": ys0 - sc - t - 1.5,  # front strip: between the sole pockets
+            "spine_x1": self.xd - 0.5,
+        }
+
+    def _jig_pedestal(self, j, z0, z1):
+        """Walls of the pedestal (left half, y >= 0) between z0 and z1."""
+        r = self.p["calib"]["rib"]
+        x0, xp, Y = j["x0"], j["xp"], j["Y"]
+        part = _box(x0, x0 + r, 0, Y, z0, z1) + _box(xp - r, xp, 0, Y, z0, z1)  # back and front walls
+        part += _box(x0, xp, 0, r / 2, z0, z1)  # half centre wall
+        part += _box(
+            x0, j["x1"], Y - r, Y, z0, min(z1, j["zs"] + 20)
+        )  # side wall, beside the soles to the toes
+        part += _box(x0, xp, j["neck_y"] - r, j["neck_y"], z0, z1)  # under the pelvis strip edge
+        return part
+
+    def _jig_joint(self, j, grow=0.0):
+        """Tongue along the side wall (grow > 0: the matching groove) and its 2 M3 bolt holes (along y)."""
+        r = self.p["calib"]["rib"]
+        x0, Y, zs = j["x0"], j["Y"], j["zs"]
+        yc = Y - r / 2
+        x1 = j["x1"]
+        tongue = _box(x0 + 8 - grow, x1 - 8 + grow, yc - 1.5 - grow, yc + 1.5 + grow, zs - 1, zs + 8 + grow)
+        bolts = None
+        for x in (x0 + 16, x1 - 16):
+            b = Pos(x, yc, zs + 4) * Rot(90, 0, 0) * Cylinder(1.7, r + 2)
+            bolts = b if bolts is None else bolts + b
+        return tongue, bolts
+
+    def _hand_cup(self, j, pitch: float):
+        """Cup under the hand block (24 x 18 x 24 in the forearm frame, which is pitched by ``pitch`` about y).
+        The pocket is swept upwards, so no wall overhangs the block and it drops in vertically."""
+        cp = self.p["calib"]
+        sc, t = cp["sole_clearance"], cp["wall"]
+        xh, yh, zh = j["hand"]
+        rot = Rot(0, float(np.degrees(pitch)), 0)
+        cup = Pos(xh, yh, zh) * rot * _box(-12 - sc - t, 12 + sc + t, -9 - sc - t, 9 + sc + t, -6, 6)
+        pocket = rot * _box(-12 - sc, 12 + sc, -9 - sc, 9 + sc, 0, 24)
+        for dz in np.arange(0.0, 40.0, 2.0):
+            cup -= Pos(xh, yh, zh + dz) * pocket
+        return cup
+
+    def calib_jig_lower(self, sites: dict):
+        """Plate with the sole pockets and the lower half of the pedestal (tongues + bolt holes on top)."""
+        cp = self.p["calib"]
+        j = self.jig_layout(sites)
+        sc, t, zg, (xs0, xs1, ys0, ys1) = cp["sole_clearance"], cp["wall"], j["zg"], j["sole"]
+        xh, yh, _ = j["hand"]
+        left = self._jig_pedestal(j, zg, j["zs"])
+        left += _box(xh - 7, xh + 7, yh - 7, yh + 7, zg, j["zs"])  # hand post
+        tongue, bolts = self._jig_joint(j)
+        ring = _box(xs0 - sc - t, xs1 + sc + t, ys0 - sc - t, ys1 + sc + t, zg, j["zw"])
+        ring -= _box(xs0 - sc, xs1 + sc, ys0 - sc, ys1 + sc, zg - 1, j["zw"] + 1)
+        left = (left + tongue + ring) - bolts
+        plate = _box(j["x0"], j["x1"], -j["Y"], j["Y"], zg - cp["plate"], zg)
+        return plate + left + mirror(left, Plane.XZ)
+
+    def calib_jig_upper(self, sites: dict):
+        """Upper half of the pedestal: the neck under the pelvis (two pins), and the hand posts with cups."""
+        cp = self.p["calib"]
+        j = self.jig_layout(sites)
+        cap = cp["cap"]
+        xh, yh, zh = j["hand"]
+        (nx0, nx1), ny, sy, z_top = j["neck_x"], j["neck_y"], j["spine_y"], j["z_top"]
+        left = self._jig_pedestal(j, j["zs"], z_top)
+        left += _box(nx0, nx1, 0, ny, z_top - 1, 0)  # neck under the pelvis floor
+        left += _box(j["xp"] - cp["rib"], nx1, 0, ny, z_top - cp["rib"], z_top)  # roof joining the walls
+        left += _box(nx1 - 0.1, j["spine_x1"], 0, sy, -cap, 0)  # front strip under the pelvis
+        left += _box(
+            xh - 7, xh + 7, yh - 7, yh + 7, j["zs"], zh - 8
+        )  # hand post, below the pitched cup floor
+        left += self._hand_cup(j, sites["hand_pitch"])
+        groove, bolts = self._jig_joint(j, grow=cp["locate_clearance"])
+        left = left - groove - bolts
+        part = left + mirror(left, Plane.XZ)
+        # no contact with the hip-yaw servo cases, which end flush with the pelvis floor
+        y_case = self.servo["hip_yaw"][0][1] - self.be - self.c
+        hw = self.hw + self.c + 1.0
+        for s in (1, -1):
+            part -= _box(-hw, hw, *sorted((s * (y_case - 1.0), s * 40.0)), -1.0, 1.0)
+        h = self.wall + 1.5
+        for x, y in cp["pins"]:
+            part += Pos(x, y, h / 2) * Cylinder(cp["pin_d"] / 2, h)
+        return part
 
 
 # links: name -> (servo whose horn drives it, servo it carries or None)
@@ -450,8 +595,10 @@ def build(params: dict, cat: Catalog) -> Robot:
     base.sites["imu"] = imu_pos
     links.append(base)
 
-    poses: dict[str, dict[str, float]] = {"zero": {}, "stand": {}}
+    poses: dict[str, dict[str, float]] = {"zero": {}, "stand": {}, "calib": {}}
     st = params["stand"]
+    cp = params["calib"]
+    cal = {k: cp[k] for k in ("hip_pitch", "knee", "ankle_pitch", "shoulder_pitch", "elbow")}
     for side, sy in SIDES.items():
         for chain, root in ((LEG, "base"), (ARM, "base")):
             parent, parent_origin = root, np.zeros(3)
@@ -495,6 +642,7 @@ def build(params: dict, cat: Catalog) -> Robot:
                 poses["zero"][jn] = 0.0
                 v = float(st.get(driver, 0.0))
                 poses["stand"][jn] = -v if (sy < 0 and driver in MIRRORED_LIMITS) else v
+                poses["calib"][jn] = float(cal.get(driver, 0.0))  # no mirrored joint is bent
                 links.append(lk)
                 parent, parent_origin = lk.name, origin
     sweep = [
@@ -506,7 +654,7 @@ def build(params: dict, cat: Catalog) -> Robot:
         "L_shoulder_roll",
     ]
     sweep += ["L_elbow", "L_hip_pitch", "L_knee"]
-    return Robot(
+    robot = Robot(
         name=params["name"],
         root="base",
         links=links,
@@ -534,6 +682,82 @@ def build(params: dict, cat: Catalog) -> Robot:
             "height_mm": round(g.zt - g.z_ground, 1),
         },
     )
+    robot.fixtures.append(calibration_jig(g, robot))
+    return robot
+
+
+SOLE_CORNERS = ("toe_in", "toe_out", "heel_in", "heel_out")
+
+
+def calibration_jig(g: HM1Geometry, robot: Robot) -> Fixture:
+    """Calibration jig and its error budget (each term: fit clearance + print tolerance over its span)."""
+    cp = robot.params["calib"]
+    sp = site_positions(robot, robot.poses["calib"])
+    sites = {
+        "sole": [tuple(float(v) / MM for v in sp[f"L_foot/{c}"]) for c in SOLE_CORNERS],
+        "hand": tuple(float(v) / MM for v in sp["L_forearm/hand"]),
+        "hand_pitch": cp["shoulder_pitch"] + cp["elbow"],  # forearm frame about y
+    }
+    j = g.jig_layout(sites)
+    mat = robot.params["material"]
+    lower = PrintedPart(
+        "calib_jig_lower",
+        "calib_jig_lower",
+        partial(g.calib_jig_lower, sites),
+        mat,
+        hardware={"m3x16_screw": 4, "m3_hex_nut": 4},
+        notes="plate on the bed; tooling, not part of the robot",
+    )
+    upper = PrintedPart(
+        "calib_jig_upper",
+        "calib_jig_upper",
+        partial(g.calib_jig_upper, sites),
+        mat,
+        notes="print with the split face (grooves) on the bed; the roof under the pelvis needs supports; tooling",
+    )
+    pt, lc, sc, r = cp["print_tolerance"], cp["locate_clearance"], cp["sole_clearance"], cp["rib"]
+    fit = lc + pt
+    (px0, py0), (px1, py1) = cp["pins"]
+    pin_span = float(np.hypot(px1 - px0, py1 - py0))
+    tongue_span = 2 * (j["Y"] - r / 2)  # left and right tongue, located in x by their ends
+    joint_len = j["x1"] - j["x0"] - 16  # tongue length
+    tilt_joint = 2 * pt / joint_len  # pitch on the split faces (roll: over the full width, smaller)
+    pelvis = (j["neck_x"][0], j["spine_x1"])
+    tilt_seat = 2 * pt / min(pelvis[1] - pelvis[0], 2 * j["neck_y"])  # pelvis floor on the pedestal top
+    locs = [
+        Locator(f"{side}_foot", c, (sc + pt, sc + pt, pt), part="lower")
+        for side in SIDES
+        for c in SOLE_CORNERS
+    ]
+    locs += [Locator(f"{side}_forearm", "hand", (sc + pt, sc + pt, pt)) for side in SIDES]  # upper part
+    return Fixture(
+        name="calib_jig",
+        pose="calib",
+        parts=[(lower, Pose()), (upper, Pose())],
+        locators=locs,
+        # the upper part seats the pelvis: pins (round + slot) and the pedestal top
+        base_tol_mm=fit,
+        base_z_tol_mm=pt,
+        base_yaw_tol=2 * fit / pin_span,
+        base_tilt_tol=tilt_seat,
+        # the lower part (sole pockets) sits on the upper one across the bolted split
+        part_errors={
+            "lower": PartError(
+                tol_mm=fit,
+                z_tol_mm=pt,
+                tilt=tilt_joint,
+                yaw=2 * fit / tongue_span,
+                pivot_mm=((j["x0"] + j["x1"]) / 2, 0.0, j["zs"]),
+            )
+        },
+        max_angle_error=float(np.radians(cp["max_angle_error_deg"])),
+        title="Calibration jig (2 printed parts, bolted together)",
+        usage="Bolt the upper part onto the lower one (4 M3) on a flat table. Torque OFF: put the robot in the "
+        "calib pose (sitting: thighs forward, soles level; upper arms back, forearms vertical) and lower it "
+        "onto the jig: the two pins enter the pelvis floor, the soles drop into their pockets, the hand blocks "
+        "into their cups. Press pelvis, feet and hands down, then run `rhw hw calibrate hm1 --pose calib "
+        "--write`.",
+    )
 
 
 def _collisions(g: HM1Geometry, lk: Link, name: str, sy: int, origin_mm) -> None:
@@ -559,10 +783,16 @@ def _collisions(g: HM1Geometry, lk: Link, name: str, sy: int, origin_mm) -> None
         add("foot", *g.sole_x, *g.sole_y, g.z_ground, g.z_sole_top, friction=0.9)
         ctr = np.array([sum(g.sole_x) / 2, sum(g.sole_y) / 2 * sy, g.z_ground])
         lk.sites["foot"] = (ctr - np.asarray(origin_mm, float)) * MM
+        (x0, x1), (y0, y1) = g.sole_x, g.sole_y  # sole corners at the pad bottom (calibration jig locators)
+        corners = {"toe_in": (x1, y0), "toe_out": (x1, y1), "heel_in": (x0, y0), "heel_out": (x0, y1)}
+        for k, (x, y) in corners.items():
+            lk.sites[k] = (np.array([x, y * sy, g.z_ground]) - np.asarray(origin_mm, float)) * MM
     elif name == "forearm":
         (x_e, y_e, z_e) = g.servo["elbow"][0]
         fl = g.p["arm"]["forearm_length"]
         add("forearm", x_e - 12, x_e + 12, y_e + g.ht - 18, y_e + g.ht + g.t, z_e - fl - 10, z_e - 20)
+        hand = np.array([x_e, sy * (y_e + g.ht - 9), z_e - fl - 10])  # hand-block bottom centre
+        lk.sites["hand"] = (hand - np.asarray(origin_mm, float)) * MM
 
 
 def checks(res) -> list:

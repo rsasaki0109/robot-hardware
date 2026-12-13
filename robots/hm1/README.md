@@ -25,11 +25,29 @@ thickness and the swing gap (`robot.py`, `HM1Geometry`), so other parameters or 
 consistent robot. Joint axes are +x / +y / +z on both sides; `hardware.yaml` maps them to the servos
 (`sign` is a placeholder: CHECK on the robot).
 
+## Calibration jig
+
+The robot **sits** on a two-part printed jig in pose `calib` (hips -1.3, knees 1.6, ankles -0.3 rad, soles level;
+upper arms back, elbows at a right angle): two pins in the pelvis floor (a round hole and a slot, diagonal in the
+strip between the legs), the soles in pockets, the hand blocks in cups. The pedestal behind the heels is split for
+a 220 mm bed and bolted along the side walls (4 x M3). Sitting keeps the knees well bent: in a stand-like crouch
+a 1 mm foot-height error costs about 1 deg of knee angle, and the narrow column to the pelvis would allow 4-6 deg.
+
+The estimated worst-case error is 2.7 deg (ankle pitch), against a requirement of 3 deg: coarser than Q1's
+1 deg, because the pelvis floor that seats the robot is only ~50 mm wide. The emulator gate seats every
+emulated robot with errors up to this bound, so a gated policy has walked with that calibration error.
+UNVERIFIED: an estimate from assumed tolerances (0.2 mm print error, 0.2 mm fit), not a measurement.
+
+Bring-up of a humanoid differs from Q1: a limp humanoid cannot stand, so the operator holds the trunk while it
+is put on the floor and through the stand ramp, then lets go (`release`); it must then stand on its own.
+
 ## Design rules (in `rhw check hm1`)
 
 - `hm1.servo_mount_screws.*`: every servo has at least 4 case screws through solid material.
 - `hm1.ankle_roll_drop`: the ankle-roll cup stays outside the shank cup's corner radius at any ankle-pitch angle.
 - `hm1.static_stability`: in the stand pose the CoM is at least 10 mm inside the support polygon of the soles.
+- `fixture.calib_jig.*`: the calibration jig (below) holds the robot without interference, the robot can be
+  lowered onto it from above, and the worst-case joint error from its print/fit tolerances is within 3 deg.
 - The generic checks also apply: B-rep interference over a joint sweep, printability, power, torque margin while
   standing, and the MuJoCo standing test (no contacts other than the soles).
 
@@ -42,7 +60,8 @@ Lateral sway tilts both legs the same way, so it is not affected by this limit.
   with the nominal model but falls often once the actuator model is randomized: it has no feedback. The RL residual
   policy is there to fix that and must pass the emulator gate before any hardware run. A PPO residual trained in
   simulation removes the falls on a flat floor but not yet under the gate's stress disturbances, and it is not
-  committed: the gate runs the guided bring-up, which starts on a calibration jig, and HM1 has no jig yet.
+  committed.
+- The calibration jig is coarse (2.7 deg worst case, see above).
 - The arms are simple (3 DoF, no hand). The trunk layout (Pi, battery, adapter, buck) is a placement study:
   the cable routing and the cover fastening are not designed.
 - The 15 A fuse, the 1300 mAh battery and the 0.2 duty load estimate are copied from Q1. Measure before trusting

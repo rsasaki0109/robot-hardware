@@ -87,6 +87,9 @@ class EnvConfig:
     settle_s: float = 1.0  # hold the stand pose before the gait starts, as the runtime does after its ramp
     terrain_m: float = 0.0  # rough floor (rhw.terrain), local relief uniform in [0, terrain_m] per episode
     push_dv: float = 0.0  # base velocity kicks (m/s), see rhw.terrain.Pushes; 0 = none
+    # calibration error: per episode, each joint's zero is off by a random amount within calib_scale x the
+    # calibration jig's worst-case error for that joint (rhw.bringup.jig_seat_errors; the gate uses 1.0)
+    calib_scale: float = 0.0
     torque_limit: float | None = None  # fraction of stall torque; None = hardware.yaml safety.torque_limit
     max_goal_step: float | None = None  # rad per command, driver rate clamp; None = hardware.yaml
     weights: dict = field(
@@ -175,12 +178,25 @@ class LocomotionEnv:
         self.obs_sd_floor[7 + 2 * m.nu : 7 + 3 * m.nu] = 0.3
         self.act_dim = m.nu
         self.rng = np.random.default_rng()
+        self.calib_bound = np.zeros(m.nu)
+        if self.cfg.calib_scale > 0:
+            from ..bringup import jig_seat_errors
+
+            e = jig_seat_errors(robot)
+            self.calib_bound = self.cfg.calib_scale * np.array([e.get(n, 0.0) for n in self.act_names])
+        self.calib_off = np.zeros(m.nu)
 
     # ----------------------------------------------------------------------------------------- API
     def reset(self, seed: int | None = None, command_vx: float | None = None):
         if seed is not None:
             self.rng = np.random.default_rng(seed)
         self._randomize()
+        # true joint angle = what the controller believes + calib_off (targets and readings alike)
+        self.calib_off = (
+            self.rng.uniform(-self.calib_bound, self.calib_bound)
+            if self.cfg.randomize
+            else 0 * self.calib_bound
+        )
         if self.rough:
             h = self.rng.uniform(0, self.cfg.terrain_m) if self.cfg.randomize else 0.0
             rough_floor(self.m, self.rng, h)
@@ -219,7 +235,7 @@ class LocomotionEnv:
         self.pending.append((self.substep + self.delay_sub, target))
         for _ in range(self.substeps):
             while self.pending and self.pending[0][0] <= self.substep:
-                self.d.ctrl[:] = self.pending.popleft()[1]
+                self.d.ctrl[:] = self.pending.popleft()[1] + self.calib_off
             mujoco.mj_step(self.m, self.d)
             self.substep += 1
             tau2 += float(np.sum(self.d.actuator_force**2))
@@ -287,7 +303,7 @@ class LocomotionEnv:
     def _obs(self) -> np.ndarray:
         d = self.d
         gyro = d.qvel[3:6].copy()  # freejoint angular velocity is already in the body frame (= IMU gyro)
-        q = quantize(d.qpos[self.act_qpos])
+        q = quantize(d.qpos[self.act_qpos] - self.calib_off)
         dq = (q - self.q_prev) / self.cfg.control_dt if self.q_prev is not None else np.zeros_like(q)
         self.q_prev = q
         heading = None

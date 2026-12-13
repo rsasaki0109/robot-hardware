@@ -211,9 +211,10 @@ def rehearse_once(
     stress: Stress | None = None,
 ) -> dict:
     """The guided bring-up (rhw.bringup) on one emulated robot: hidden servo parameters, delay, mounting
-    offsets and IMU errors; an emulated operator does the physical steps (jig, floor). With ``stress``, the
+    offsets and IMU errors; an emulated operator does the physical steps (jig, floor). It seats the robot on
+    the jig within the jig's worst-case error per joint, so the policy walks with that calibration error. With ``stress``, the
     floor is rough and the operator shoves the robot while it walks."""
-    from .bringup import EmulatedOperator, emulate_saved_calibration, guided_run
+    from .bringup import EmulatedOperator, emulate_saved_calibration, guided_run, jig_seat_errors
     from .drivers import bno08x as bno
     from .drivers.emulator import EmulatedBno08x
     from .hw import open_session
@@ -223,12 +224,17 @@ def rehearse_once(
     sess = open_session(robot, build_dir, emulate=True, seed=seed, keyframe="calib", scene=scene)
     if stress:
         rough_floor(sess.plant.m, np.random.default_rng(seed + 21), stress.terrain_m)
-    emulate_saved_calibration(sess, robot)
+    seat = jig_seat_errors(
+        robot
+    )  # both seatings on the jig carry its tolerance: the walk runs mis-calibrated
+    emulate_saved_calibration(sess, robot, seat, seed + 41)
     cfg = bno.ImuConfig.from_hardware_yaml(robot.meta["hardware"])
     dev = EmulatedBno08x(sess.plant, robot.root, mount=cfg.mount, seed=seed)
     imu = bno.Bno08x(dev, sess.clock, cfg.mount, cfg.rate_hz)  # the real driver, on the emulated I2C bytes
     imu.start()
     op = (operator or EmulatedOperator)(sess.plant)  # factory: plant -> operator
+    if getattr(op, "seat_errors", False) is None:
+        op.seat_errors, op.seat_seed = seat, seed + 43
     if stress and getattr(op, "pushes", False) is None:
         op.pushes, op.push_seed = Pushes(stress.push_dv), seed + 31
     tl = torque_limit if torque_limit is not None else robot.meta["hardware"]["safety"]["torque_limit"]
@@ -254,6 +260,7 @@ def rehearse_once(
         "policy_params_match": PolicyController(robot, policy_json, command_vx).params_match,
         "imu_packets_dropped_walking": getattr(w, "imu_dropped", 0),
         "bringup": b.measured,
+        "jig_seat_error_max_deg": round(float(np.degrees(max(seat.values()))), 2),
     }
     if log_dir is not None:
         write_log(Path(log_dir) / f"emulated_seed{seed}.csv", w.rows, {"source": "emulator", **summary})

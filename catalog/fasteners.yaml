@@ -35,6 +35,13 @@ m3x12_screw:
   price: {usd: 0.05, as_of: "2026-12"}
   sources: ["generic"]
   verified: false
+m3x16_screw:
+  category: fastener
+  name: M3 x 16 socket head cap screw (ISO 4762)
+  mass: 0.0015
+  price: {usd: 0.05, as_of: "2026-12"}
+  sources: ["generic"]
+  verified: false
 m3_hex_nut:
   category: fastener
   name: M3 hex nut (ISO 4032)

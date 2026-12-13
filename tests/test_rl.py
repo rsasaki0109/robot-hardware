@@ -75,3 +75,19 @@ def test_ars_runs_and_never_returns_worse_than_baseline_on_validation(out_root):
     assert meta["robot"] == "q1"
     ev = evaluate(factory, pol, episodes=2, workers=1)
     assert 0.0 <= ev["fall_rate"] <= 1.0
+
+
+def test_calibration_error_moves_targets_and_readings_together(out_root):
+    """calib_scale: the joint zeros are off by up to calib_scale x the jig's worst-case error; the policy sees
+    readings and sends targets in its (wrong) belief, the plant runs the true angles."""
+    from rhw.bringup import jig_seat_errors
+
+    env = make_env("q1", out_root=out_root, cfg=EnvConfig(calib_scale=1.0))
+    env.reset(seed=3)
+    bound = np.array([jig_seat_errors(env.robot)[n] for n in env.act_names])
+    assert np.all(np.abs(env.calib_off) <= bound) and np.any(env.calib_off != 0)
+    env.delay_sub = 0  # the command reaches the servos within the step
+    env.step(np.zeros(env.act_dim))
+    np.testing.assert_allclose(env.d.ctrl, env.last_target + env.calib_off, atol=1e-12)
+    belief = env.d.qpos[env.act_qpos] - env.calib_off
+    assert np.all(np.abs(env.q_prev - belief) <= 2 * np.pi / 4096)  # readings: belief, quantized

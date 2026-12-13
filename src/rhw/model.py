@@ -78,11 +78,27 @@ class Joint:
 
 @dataclass
 class Locator:
-    """A fixture feature that holds a robot site (e.g. a foot socket) to +-``tol_mm`` per axis."""
+    """A fixture feature that holds a robot site (e.g. a foot socket) to +-``tol_mm`` per axis: one value for
+    all three axes, or (x, y, z) in the fixture frame (e.g. a sole on a flat plate: pocket clearance in x/y,
+    flatness in z)."""
 
     link: str
     site: str
-    tol_mm: float
+    tol_mm: float | tuple[float, float, float]
+    part: str = ""  # fixture part holding it, when that part has its own error (Fixture.part_errors)
+
+
+@dataclass
+class PartError:
+    """Rigid error of one fixture part relative to the part that seats the robot base (an assembly joint
+    between printed parts): x/y and z translation, roll/pitch and yaw, rotations about ``pivot_mm`` (base
+    frame, e.g. the centre of the joint faces)."""
+
+    tol_mm: float = 0.0
+    z_tol_mm: float = 0.0
+    tilt: float = 0.0
+    yaw: float = 0.0
+    pivot_mm: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
 
 @dataclass
@@ -91,7 +107,9 @@ class Fixture:
 
     ``parts`` are placed in the robot *base frame* while the robot is in ``pose``; each part's ``make``
     returns a build123d solid in that frame (mm), and the same part may be placed more than once.
-    The base is located to +-``base_tol_mm`` (x, y) and +-``base_yaw_tol`` (rad); ``locators`` hold sites.
+    The base is located to +-``base_tol_mm`` (x, y), +-``base_z_tol_mm``, +-``base_yaw_tol`` and +-``base_tilt_tol`` (rad, roll
+    and pitch); ``locators`` hold sites. A locator on a part listed in ``part_errors`` also moves with that
+    part's rigid error.
     ``checks.check_fixtures`` turns these tolerances into worst-case joint-angle errors.
     """
 
@@ -101,6 +119,11 @@ class Fixture:
     locators: list[Locator] = field(default_factory=list)
     base_tol_mm: float = 0.0
     base_yaw_tol: float = 0.0
+    base_z_tol_mm: float = 0.0  # height of the base on its support (0: as for Q1, the feet set it)
+    base_tilt_tol: float = (
+        0.0  # rad, roll/pitch of the base on its support (0: the base sits flat, as for Q1)
+    )
+    part_errors: dict[str, PartError] = field(default_factory=dict)  # see Locator.part
     max_angle_error: float = 0.02  # rad, design requirement for every located joint
     title: str = ""
     usage: str = ""

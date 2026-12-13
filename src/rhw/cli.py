@@ -450,7 +450,11 @@ def _rl_factory(a):
 
     from .rl.env import EnvConfig, make_env
 
-    cfg = EnvConfig(terrain_m=getattr(a, "terrain", 0.0), push_dv=getattr(a, "push", 0.0))
+    cfg = EnvConfig(
+        terrain_m=getattr(a, "terrain", 0.0),
+        push_dv=getattr(a, "push", 0.0),
+        calib_scale=getattr(a, "calib", 0.0),
+    )
     if getattr(a, "action_scale", None) is not None:
         cfg = dataclasses.replace(cfg, action_scale=a.action_scale)
     return partial(make_env, a.robot, a.variant, a.out, cfg)
@@ -514,14 +518,18 @@ def _print_eval(base, ev):
 
 
 def cmd_rl_eval(a) -> int:
+    import json
+
     from .rl.ars import evaluate
     from .rl.policy import LinearPolicy, load_policy
 
+    text = Path(a.policy).read_text()
+    a.action_scale = json.loads(text).get("env", {}).get("action_scale")  # the scale it was trained with
     factory = _rl_factory(a)
     env = factory()
     if a.vx is None:
         a.vx = float(env.robot.meta.get("eval_vx", 0.15))
-    pol, _ = load_policy(Path(a.policy).read_text())
+    pol, _ = load_policy(text)
     kw = dict(episodes=a.episodes, command_vx=a.vx, workers=a.workers)
     _print_eval(
         evaluate(factory, LinearPolicy.zeros(env.obs_dim, env.act_dim), **kw), evaluate(factory, pol, **kw)
@@ -676,6 +684,14 @@ def main(argv=None) -> int:
             f.add_argument("policy")
             f.add_argument("--episodes", type=int, default=16)
             f.add_argument("--vx", type=float, help="default: the robot's meta.eval_vx, else 0.15")
+            f.add_argument("--terrain", type=float, default=0.0, help="rough floor relief (m), rhw.terrain")
+            f.add_argument("--push", type=float, default=0.0, help="push velocity kicks (m/s), rhw.terrain")
+        f.add_argument(
+            "--calib",
+            type=float,
+            default=0.0,
+            help="calibration error: joint zeros off by up to this x the jig's worst-case error (gate: 1)",
+        )
         f.set_defaults(fn=fn)
     a = p.parse_args(argv)
     return a.fn(a)

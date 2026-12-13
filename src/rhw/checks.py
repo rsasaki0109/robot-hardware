@@ -453,11 +453,15 @@ TICKS_PER_RAD = 4096 / (2 * np.pi)
 
 
 def fixture_angle_errors(robot: Robot, fx: Fixture, eps: float = 1e-6) -> dict:
-    """Conservative worst-case joint-angle error of a fixture that holds sites to a tolerance.
+    """Worst-case joint-angle error of a fixture that holds sites to a tolerance (linearised).
 
-    Linearises the located site positions s(q) around the fixture pose (numeric Jacobian J), then bounds
-    |dq| <= |pinv(J)| @ delta, where delta per site axis = locator tol + base translation tol + base yaw tol
-    times the lever arm. Joints whose column is not determined (rank deficit) are reported as unconstrained.
+    Linearises the located site positions s(q) around the fixture pose (numeric Jacobian J), so dq = pinv(J) ds.
+    Each locator moves its site independently by up to its tolerance per axis; the base sits in the fixture
+    with ONE rigid error (x, y: base_tol_mm, z: base_z_tol_mm, roll/pitch: base_tilt_tol, yaw: base_yaw_tol)
+    that moves all sites together (G maps it to site displacements); a part with its own rigid error
+    (Fixture.part_errors, e.g. across a bolted joint) moves the sites it holds. The bound
+    |dq| <= |pinv(J)| @ loc_tol + sum |pinv(J) G| @ rigid_tol is the exact worst case over these boxes.
+    Joints whose column is not determined (rank deficit) are reported as unconstrained.
     """
     q0 = dict(robot.poses[fx.pose])
     by_child = {j.child: j for j in robot.joints}
@@ -481,14 +485,42 @@ def fixture_angle_errors(robot: Robot, fx: Fixture, eps: float = 1e-6) -> dict:
         qa[n] = q0.get(n, 0.0) + eps
         qb[n] = q0.get(n, 0.0) - eps
         J[:, i] = (f(qa) - f(qb)) / (2 * eps)
-    delta = []
-    for k, loc in enumerate(fx.locators):
-        px, py = p0[3 * k], p0[3 * k + 1]
-        t, b, yaw = max(loc.tol_mm, 0.0) * 1e-3, max(fx.base_tol_mm, 0.0) * 1e-3, abs(fx.base_yaw_tol)
-        delta += [t + b + yaw * abs(py), t + b + yaw * abs(px), t]
+    # locators: independent per site axis. Base: ONE rigid motion of the robot base in the fixture (translation
+    # v, rotation w about the base origin), which moves every located site by v + w x p (in base axes).
+    loc_tol = np.concatenate(
+        [np.broadcast_to(np.asarray(loc.tol_mm, float), 3).clip(0.0) * 1e-3 for loc in fx.locators]
+    )
+
+    def rigid(rows, pivot):
+        """Site displacements per unit rigid motion (v, w about ``pivot``) of the sites in ``rows``."""
+        G = np.zeros((len(p0), 6))
+        for k in rows:
+            px, py, pz = p0[3 * k : 3 * k + 3] - pivot
+            G[3 * k : 3 * k + 3, :3] = np.eye(3)
+            G[3 * k : 3 * k + 3, 3:] = [[0.0, pz, -py], [-pz, 0.0, px], [py, -px, 0.0]]  # w x p
+        return G
+
+    def bound(t, tz, tilt, yaw):
+        return np.array([t * 1e-3, t * 1e-3, tz * 1e-3, tilt, tilt, yaw]).clip(0.0)
+
+    rigid_errors = [
+        (
+            rigid(range(len(fx.locators)), np.zeros(3)),
+            bound(fx.base_tol_mm, fx.base_z_tol_mm, abs(fx.base_tilt_tol), abs(fx.base_yaw_tol)),
+        )
+    ]
+    for part, pe in fx.part_errors.items():
+        rows = [k for k, loc in enumerate(fx.locators) if loc.part == part]
+        rigid_errors.append(
+            (
+                rigid(rows, np.asarray(pe.pivot_mm, float) * 1e-3),
+                bound(pe.tol_mm, pe.z_tol_mm, pe.tilt, pe.yaw),
+            )
+        )
     sv = np.linalg.svd(J, compute_uv=False)
     rank = int(np.sum(sv > 1e-6 * max(sv.max(), 1e-12)))
-    err = np.abs(np.linalg.pinv(J)) @ np.array(delta)
+    P = np.linalg.pinv(J)
+    err = np.abs(P) @ loc_tol + sum(np.abs(P @ G) @ tol for G, tol in rigid_errors)
     unconstrained = []
     if rank < len(names):
         # columns not in the row space of J cannot be recovered from the located sites
@@ -502,6 +534,9 @@ def fixture_angle_errors(robot: Robot, fx: Fixture, eps: float = 1e-6) -> dict:
     }
 
 
+INSERTION_STEP_MM = 10.0
+
+
 def check_fixtures(res: BuildResult, min_volume_mm3: float = 1.0) -> list[CheckResult]:
     """Fixture rules: (1) holds the robot without interference, (2) the robot can be lowered into it
     (no interference along +z), (3) the worst-case joint-angle error it allows is within its requirement."""
@@ -513,7 +548,22 @@ def check_fixtures(res: BuildResult, min_volume_mm3: float = 1.0) -> list[CheckR
     for fx in robot.fixtures:
         jig = [(pp.name, place(res.fixture_shapes[pp.geometry_key], pose)) for pp, pose in fx.parts]
         q = robot.poses[fx.pose]
-        lifts = (0.0, 0.002, 0.010, 0.030)
+        # Lower the robot from above until it clears the fixture: steps of INSERTION_STEP_MM catch any robot
+        # part above a fixture part whose heights add up to at least the step (a short sweep misses a bar
+        # over a foot, for example).
+        frames0 = forward_kinematics(robot, q)
+        robot_bottom = min(
+            place(s, frames0[ln]).bounding_box().min.Z
+            for ln, shapes in link_shapes.items()
+            for _, s in shapes
+        )
+        jig_top = max(s.bounding_box().max.Z for _, s in jig)
+        lifts = [0.0, 0.002, 0.010]
+        lifts += list(
+            np.arange(
+                0.02, (jig_top - robot_bottom) * 1e-3 + INSERTION_STEP_MM * 1e-3, INSERTION_STEP_MM * 1e-3
+            )
+        )
         hits = {}
         for dz in lifts:
             frames = forward_kinematics(robot, q, Pose(np.array([0.0, 0.0, dz])))
@@ -538,7 +588,7 @@ def check_fixtures(res: BuildResult, min_volume_mm3: float = 1.0) -> list[CheckR
             CheckResult(
                 f"fixture.{fx.name}.insertion",
                 "pass" if not lift_hits else "fail",
-                "robot can be lowered vertically into the fixture"
+                "robot can be lowered vertically into the fixture from above it"
                 if not lift_hits
                 else "parts collide while lowering the robot into the fixture",
                 details=lift_hits,

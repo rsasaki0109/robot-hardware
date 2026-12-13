@@ -182,3 +182,60 @@ def test_voltage_register_on_the_emulated_bus(setup):
     sess.plant.battery = _battery(setup[1], soc=1.0)
     v = sess.bus.read_voltages()
     assert len(v) == 12 and all(abs(x - 12.6) <= 0.11 for x in v.values())  # 0.1 V resolution, idle sag
+
+
+def test_jig_seat_errors_stay_within_the_jig_check(setup):
+    """The gate seats the emulated robot on the jig within the jig's worst-case error per joint, twice (saved
+    calibration, then on_jig): the seatings may differ by up to twice that, which the jig check allows."""
+    from rhw.bringup import jig_seat_errors
+
+    _, robot, _ = setup
+    seat = jig_seat_errors(robot)
+    sess, imu = _session(setup, saved_calibration=False)
+    emulate_saved_calibration(sess, robot, seat, seed=1)
+    res = _go(setup, sess, imu, EmulatedOperator(sess.plant, seat_errors=seat, seat_seed=2))
+    assert res.ok
+    change = res.measured["jig_offset_change_deg"]
+    assert 0 < change <= 2 * np.degrees(max(seat.values())) + 1e-6
+
+
+@pytest.fixture(scope="module")
+def hm1_setup(tmp_path_factory):
+    from rhw.rl.env import make_env
+
+    root = tmp_path_factory.mktemp("bu_hm1")
+    env = make_env("hm1", out_root=root)
+    spec = {
+        "robot": "hm1",
+        "actuators": env.act_names,
+        "q_nominal": env.q_nom.tolist(),
+        "env": {
+            "control_dt": 0.02,
+            "period": env.cfg.period,
+            "step_height": env.cfg.step_height,
+            "action_scale": 0.1,
+            "observe_heading": True,
+        },
+        "gait": env.gait.to_spec(),
+    }
+    zero = LinearPolicy.zeros(env.obs_dim, env.act_dim).to_json(spec)
+    return root / "hm1", env.robot, zero
+
+
+def test_biped_is_held_until_it_stands(hm1_setup):
+    """A limp humanoid cannot stand on the floor: the operator holds the trunk through the stand ramp and lets
+    go at `release`; it must then stand on its own."""
+    sess, imu = _session(hm1_setup)
+    op = EmulatedOperator(sess.plant)
+    res = _go(hm1_setup, sess, imu, op, duration=1.0)
+    steps = [t.split("]")[0][1:] for t in op.transcript if t.startswith("[")]
+    assert steps == ["on_jig", "on_floor_held", "stand", "release", "walk", "finish"]
+    assert res.ok and res.checks["stands_unsupported"]
+    assert res.measured["release_tilt_deg"] < 5.0
+
+
+def test_biped_operator_can_refuse_to_let_go(hm1_setup):
+    sess, imu = _session(hm1_setup)
+    res = _go(hm1_setup, sess, imu, EmulatedOperator(sess.plant, decline="release"))
+    assert res.stage == "release" and "operator stopped" in res.stopped
+    assert not any(sess.plant.torque_on.values())

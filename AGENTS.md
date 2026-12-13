@@ -78,7 +78,7 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
   (`robots/<r>/policies/*.json`) must pass the emulator gate; a design change makes `policy.<name>` warn.
 - `src/rhw/runtime.py` runs a policy on the servo bus (jig calibration, ramp, 50 Hz loop, tilt stop). It runs on
   the emulator only. On hardware, `rhw.bringup.guided_run` is the only path: an operator confirms each physical
-  step (jig, floor, stand, walk), and it refuses ungated policies. The same sequence runs on the emulator with
+  step (jig, floor, stand, walk; a biped is held on the floor until `release`), and it refuses ungated policies. The same sequence runs on the emulator with
   `EmulatedOperator` (the gate uses it). Never answer its prompts for a person.
 - `src/rhw/drivers/bno08x.py` is the IMU driver (BNO085, SHTP over I2C, reads only while H_INTN is low).
   `EmulatedBno08x` speaks the same bytes with hidden IMU errors. The IMU error model lives in `rhw.rl.obs`
@@ -88,8 +88,9 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
 - `src/rhw/hw.py` holds the bring-up tools (scan, calibrate, bench logging). `src/rhw/sysid.py` identifies the
   actuator model. Only hardware-sourced results in `catalog/sysid/` change the catalog.
 - Fixtures (`model.Fixture`, e.g. Q1's `calib_jig`) are printed tooling generated with the robot. They are
-  checked by `checks.check_fixtures` (fit, insertion path, worst-case joint-angle error) and are listed as
-  `tooling` in the BOM.
+  checked by `checks.check_fixtures` (fit, insertion from above, worst-case joint-angle error) and are listed as
+  `tooling` in the BOM. The emulator gate seats the robot on the jig within that error (`bringup.seat_on_jig`),
+  so a gated policy has walked mis-calibrated by it; `rhw rl train --calib` trains with the same error.
 - `src/rhw/export/assembly.py` writes the assembly guide and SVG part drawings.
 - `robots/bench1/` is the 1-DoF actuator test stand (a fixed-base robot: `meta.fixed_base`, `hold` pose).
 - `robots/hm1/` is an 18-DoF humanoid. Its servos sit in derived cups (`HM1Geometry`); joint limits come from the
