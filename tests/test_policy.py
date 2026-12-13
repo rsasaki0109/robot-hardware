@@ -88,7 +88,8 @@ def test_ppo_fine_tunes_from_a_policy(tmp_path):
     assert logs[0].startswith("  validation @ -1") and "* best" in logs[0]
     if not any("* best" in s for s in logs[1:]):  # training did not beat it: the start policy is returned
         x = rng.normal(size=46)
-        np.testing.assert_allclose(pol(x), start(x))
+        # the weights pass through torch float32 (and the normaliser): equal to float32 precision
+        np.testing.assert_allclose(pol(x), start(x), rtol=1e-4, atol=1e-5)
     with pytest.raises(ValueError, match="hidden sizes"):
         train(
             partial(make_env, "q1", None, tmp_path), dataclasses.replace(cfg, hidden=(64,)), log=logs.append
