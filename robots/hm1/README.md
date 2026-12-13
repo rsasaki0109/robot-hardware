@@ -59,8 +59,9 @@ Lateral sway tilts both legs the same way, so it is not affected by this limit.
 - **Walking is simulation only.** The open-loop gait (`rhw.control.biped`, `gait:` in params.yaml) walks in MuJoCo
   with the nominal model but falls often once the actuator model is randomized: it has no feedback. The RL residual
   policy is there to fix that and must pass the emulator gate before any hardware run. A PPO residual trained in
-  simulation removes the falls on a flat floor but not yet under the gate's stress disturbances, and it is not
-  committed.
+  simulation walks all 10 emulated robots of the gate on a flat floor (seated on the jig with its error), but
+  none under the gate's stress disturbances (25 mm rough floor, 0.5 m/s pushes), so it fails the gate and is not
+  committed. Training on those disturbances from scratch did worse.
 - The calibration jig is coarse (2.7 deg worst case, see above).
 - The arms are simple (3 DoF, no hand). The trunk layout (Pi, battery, adapter, buck) is a placement study:
   the cable routing and the cover fastening are not designed.
