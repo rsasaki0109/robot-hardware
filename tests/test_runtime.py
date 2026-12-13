@@ -119,7 +119,8 @@ def test_gate_rules():
         "lateral_drift_rms_m": 0.2,
         "params_match": True,
     }
-    st = {"policy": good, "open_loop_trot": trot}
+    cond = {"terrain_m": 0.025, "push_dv": 0.5}
+    st = {"policy": good, "open_loop_trot": trot, "conditions": cond, "standard": cond}
     assert gate(good, trot, st)["pass"]
     assert not gate(good, trot)["pass"]  # stress runs are required (tests/test_terrain.py)
     assert not gate({**good, "completed": 9}, trot, st)["pass"]
