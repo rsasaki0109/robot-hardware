@@ -58,6 +58,12 @@ pose, walk): 10/10 completed, speed-tracking RMSE 0.016 (trot 0.072), sideways d
 (trot 0.42 m; 8/10 completed). Simulation and emulation only, UNVERIFIED. If you change
 `params.yaml`, the report shows `policy.ppo_walk` as warn: retrain, then re-run the gate.
 
+`policies/ppo_turn.json` was trained the same way with a yaw-rate command (±0.6 rad/s): it observes the command
+and follows a turning heading reference. Its gate adds turn runs at ±0.45 rad/s (75 % of the trained range):
+10/10 completed, yaw-rate RMSE 0.012 rad/s (trot 0.06; 9/10 completed). Its straight-walking gate: 10/10, speed RMSE
+0.024 (trot 0.076), drift 0.20 m RMS (trot 0.37 m); stress 10/10 (trot 5/10). `rhw run --yaw` on hardware is
+refused above the turn rate the gate tested. Simulation and emulation only, UNVERIFIED.
+
 ## Files
 
 - `params.yaml`: all design parameters.

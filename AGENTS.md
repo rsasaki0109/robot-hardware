@@ -56,6 +56,7 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
 | PPO (CPU, ~20 min, needs `.[rl]`) | `rhw rl train q1 --algo ppo --steps 3000000 -o build/q1/rl/ppo.json` |
 | PPO on a GPU (MuJoCo Warp, needs `.[warp]`) | `rhw rl train q1 --algo ppo --backend warp --nworld 4096 --device cuda:0` |
 | policy gate on 10 emulated robots (flat + stress runs) | `rhw run q1 <policy.json> --emulate --seeds 10 --baseline [--record]` |
+| turning policy (yaw command) | `rhw rl train q1 --algo ppo --yaw 0.6 ...`, `rhw run q1 <policy.json> --emulate --guided --yaw 0.3` |
 | rehearse the operator dialogue | `rhw run q1 <policy.json> --emulate --guided [--decline stand]` |
 | hardware rehearsal (no hardware) | `rhw sysid demo`, `rhw hw scan q1 --emulate`, `rhw hw imu q1 --emulate` |
 
