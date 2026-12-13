@@ -99,6 +99,11 @@ def to_urdf(res: BuildResult, mesh_prefix: str = "", ros2_control: bool = False)
             ET.SubElement(ci, "param", name="max").text = fmt(j.upper)
             ET.SubElement(je, "state_interface", name="position")
             ET.SubElement(je, "state_interface", name="velocity")
+            servo = ((robot.meta.get("hardware") or {}).get("joints") or {}).get(j.name)
+            for k in (
+                ("id", "sign", "offset") if servo else ()
+            ):  # servo mapping (hardware.yaml), for real buses
+                ET.SubElement(je, "param", name=k).text = str(servo.get(k, {"sign": 1, "offset": 0.0}.get(k)))
 
     ET.indent(root, space="  ")
     return '<?xml version="1.0"?>\n' + ET.tostring(root, encoding="unicode") + "\n"

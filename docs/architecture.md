@@ -579,3 +579,35 @@ flowchart LR
 
   対話式の手順のリハーサルで、0.3 rad/s の指令に対して平均 0.287 rad/s で旋回した。
 
+## 24. ros2_control のハードウェアプラグイン（エミュレータのみ。未検証）
+
+- `integrations/ros2_control/rhw_feetech_hardware`: `hardware_interface::SystemInterface` の C++ プラグイン
+  （ROS 2 Jazzy、ros2_control 4.x）。関節ごとに位置の指令と、位置・速度の状態を持つ。
+  - プロトコルは ROS に依存しないヘッダ `protocol.hpp` にまとめた。`drivers/feetech.py` の移植で、パケット、
+    tick の変換（Python の `round()` と同じ偶数丸め）、クランプが一致することをテストで比べる（g++ だけで動く）。
+  - サーボの対応（id、sign、offset）は hardware.yaml から URDF の関節のパラメータになる。校正
+    （`rhw hw calibrate --write`）の後は `rhw build` で作り直す。
+- 安全のための振る舞い:
+  - 既定は読み取り専用。トルクも指令も送らない。`enable_torque` を指定して `i_understand_this_moves_hardware` が
+    ないと、初期化で拒否する。
+  - 起動時: 全サーボの ping、角度が可動範囲 ±0.1 rad に入っていること（offset の誤り）、電圧のばらつき 0.5 V
+    以内、電池が開始の最小値以上かつサーボの定格以下。どれかを外れると activate しない。トルクは今の姿勢を保持して
+    入れるので、急に動かない。
+  - 制御中: 関節リミットのクランプ、指令の変化率の制限（hardware.yaml の `max_goal_step` を 50 Hz で換算した
+    7.5 rad/s）、トルク制限。サーボの電圧を順番に読み、歩行中の最小値を 3 回続けて下回ると、トルクを切って
+    エラーにする。通信の失敗もエラーにする。deactivate、shutdown、error ではトルクを切る。
+  - `rhw run` の対話式の手順とポリシーのゲートは通らない。ポリシーではなく、人が ros2_control の
+    コントローラを動かすための経路である。
+- 生成する description パッケージ: `config/controllers.yaml`（joint_state_broadcaster と
+  joint_trajectory_controller、50 Hz）と `launch/control.launch.py`（`hardware:=mock|feetech`、`port:=`）。
+- 試験: `rhw hw emulate-bus q1 --emulate --link /tmp/rhw_bus` は、バイト単位のバスのエミュレータ（MuJoCo、隠れた
+  サーボのパラメータ）を実時間で疑似端末に出す。プラグインはそれを普通のシリアルポートとして開く。
+  `integrations/ros2_control/test/emulator_stand.py` を 4 通りで動かす（CI の `ros2` ジョブ、ros:jazzy のコンテナ）:
+
+  | 場合 | 結果（エミュレータの真値） |
+  |---|---|
+  | トルクあり。脱力して床に沈んだ Q1 に、起立姿勢への軌道を 3 秒で送る | 胴体の高さが 0.108 m から 0.141 m に戻った（開始時 0.143 m）。関節の誤差 0.005 rad。終了後はトルクが切れた |
+  | 読み取り専用（既定） | トルクは一度も入らず、目標位置の書き込みは 0 回 |
+  | `enable_torque` だけ（確認なし） | 初期化で拒否。トルクなし、書き込み 0 回 |
+  | 電池の残量 2 %（9.9 V） | activate で拒否（開始の最小値 11.1 V）。トルクなし、書き込み 0 回 |
+

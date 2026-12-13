@@ -1,0 +1,7 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<library path="rhw_feetech_hardware">
+  <class name="rhw_feetech_hardware/FeetechSystem" type="rhw_feetech::FeetechSystem"
+         base_class_type="hardware_interface::SystemInterface">
+    <description>Feetech STS serial bus for rhw robots (UNVERIFIED on hardware; read-only unless enabled)</description>
+  </class>
+</library>

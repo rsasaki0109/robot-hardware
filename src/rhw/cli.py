@@ -154,6 +154,32 @@ def cmd_hw_read(a) -> int:
     return 0
 
 
+def cmd_hw_emulate_bus(a) -> int:
+    from .drivers import feetech as ft
+    from .hw import serve_bus
+
+    robot, _, sess = _session(a, keyframe=a.pose)
+    if not sess.emulated:
+        raise SystemExit("emulate-bus needs --emulate")
+    if not a.offset_errors:  # as if hardware.yaml were calibrated: the emulated servos sit where it says
+        plant = sess.plant
+        for sid, m in plant.maps.items():
+            name = next(n for n, j in sess.bus.joints.items() if j.id == sid)
+            plant.maps[sid] = ft.JointMap(sid, m.sign, sess.bus.joints[name].offset)
+    if a.soc is not None:
+        from .hw import emulated_battery
+
+        sess.plant.battery = emulated_battery(robot, a.seed, a.soc)
+    print(
+        f"emulated {robot.name} bus on {a.link} (Ctrl-C to stop). EMULATOR ONLY: not evidence about hardware"
+    )
+    out = serve_bus(sess.plant, Path(a.link), duration=a.duration, log=lambda s: print(s, flush=True))
+    if a.report:
+        Path(a.report).write_text(json.dumps(out, indent=1))
+    print(json.dumps({k: v for k, v in out.items() if not k.startswith("base_z")}))
+    return 0
+
+
 def cmd_hw_calibrate(a) -> int:
     from .hw import calibrate, write_offsets
     from .robots import ROBOTS_DIR
@@ -608,6 +634,17 @@ def main(argv=None) -> int:
     hw_args(h)
     h.add_argument("--pose", default="zero", help="emulator start pose")
     h.set_defaults(fn=cmd_hw_read)
+    h = hw.add_parser(
+        "emulate-bus", help="serve the bus emulator on a pseudo-terminal (for the ros2_control plugin)"
+    )
+    hw_args(h)
+    h.add_argument("--link", default="/tmp/rhw_bus", help="symlink to create for the pty")
+    h.add_argument("--pose", default="stand", help="emulator start pose (keyframe)")
+    h.add_argument("--duration", type=float, default=0.0, help="seconds (0 = until Ctrl-C)")
+    h.add_argument("--offset-errors", action="store_true", help="keep the hidden mounting offset errors")
+    h.add_argument("--report", help="write ground truth (base height, packets) as JSON")
+    h.add_argument("--soc", type=float, help="battery state of charge 0..1 (default: hidden, 60-100 %%)")
+    h.set_defaults(fn=cmd_hw_emulate_bus)
     h = hw.add_parser("calibrate", help="hold the robot in a named pose (torque off) and compute offsets")
     hw_args(h)
     h.add_argument("--pose", default="zero")

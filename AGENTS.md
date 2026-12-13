@@ -57,6 +57,7 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
 | PPO on a GPU (MuJoCo Warp, needs `.[warp]`) | `rhw rl train q1 --algo ppo --backend warp --nworld 4096 --device cuda:0` |
 | policy gate on 10 emulated robots (flat + stress runs) | `rhw run q1 <policy.json> --emulate --seeds 10 --baseline [--record]` |
 | turning policy (yaw command) | `rhw rl train q1 --algo ppo --yaw 0.6 ...`, `rhw run q1 <policy.json> --emulate --guided --yaw 0.3` |
+| ros2_control plugin on the emulator (ROS 2 Jazzy, workspace built) | `RHW_ROS2=1 pytest -q tests/test_ros2_control.py` (see `integrations/ros2_control/README.md`) |
 | rehearse the operator dialogue | `rhw run q1 <policy.json> --emulate --guided [--decline stand]` |
 | hardware rehearsal (no hardware) | `rhw sysid demo`, `rhw hw scan q1 --emulate`, `rhw hw imu q1 --emulate` |
 
@@ -81,6 +82,13 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
   the emulator only. On hardware, `rhw.bringup.guided_run` is the only path: an operator confirms each physical
   step (jig, floor, stand, walk; a biped is held on the floor until `release`), and it refuses ungated policies. The same sequence runs on the emulator with
   `EmulatedOperator` (the gate uses it). Never answer its prompts for a person.
+- `integrations/ros2_control/rhw_feetech_hardware` is a ros2_control hardware plugin (C++) for the same bus. Its
+  `protocol.hpp` is a port of `drivers/feetech.py` (`tests/test_ros2_control.py` compares them byte for byte; keep
+  them in step). It is read-only unless launched with `enable_torque:=true i_understand_this_moves_hardware:=true`,
+  and it applies the bring-up's limits (joint clamps, rate limit, torque limit, battery). It runs no policy gate:
+  on hardware it is for a person driving ros2_control controllers, never for an agent. Never launch it with torque on
+  a real port. `rhw hw emulate-bus` serves the emulator on a pty for it; `rhw build` generates the description
+  package's `control.launch.py` (`hardware:=mock|feetech`).
 - `src/rhw/drivers/bno08x.py` is the IMU driver (BNO085, SHTP over I2C, reads only while H_INTN is low).
   `EmulatedBno08x` speaks the same bytes with hidden IMU errors. The IMU error model lives in `rhw.rl.obs`
   and must match the catalog entry `imu_bno085.performance` (a test checks this). `rhw hw imu` is read-only.

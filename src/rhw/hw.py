@@ -212,3 +212,92 @@ def imu_bench(imu, clock, duration: float, dt: float = 0.02) -> tuple[dict, list
         for r in rows
     ]
     return summary, flat
+
+
+def _take_packets(buf: bytearray) -> list[bytes]:
+    """Complete bus packets at the front of ``buf`` (removed from it); a partial packet stays."""
+    out = []
+    while True:
+        i = buf.find(b"\xff\xff")
+        if i < 0:
+            del buf[: max(0, len(buf) - 1)]  # keep a trailing 0xFF: it may start the next header
+            return out
+        del buf[:i]
+        if len(buf) < 4 or len(buf) < 4 + buf[3]:
+            return out
+        end = 4 + buf[3]
+        out.append(bytes(buf[:end]))
+        del buf[:end]
+
+
+def serve_bus(plant, link: Path, duration: float = 0.0, status_every: float = 0.5, log=print) -> dict:
+    """Serve the byte-level bus emulator on a pseudo-terminal, in real time, so programs that open a serial
+    port (the ros2_control plugin) can talk to the emulated robot. ``link`` becomes a symlink to the pty.
+    Runs until ``duration`` seconds (0 = until interrupted). Returns ground truth for reports only."""
+    import os
+    import select
+    import tty
+
+    from .drivers.emulator import EmulatedPort
+
+    port = EmulatedPort(plant)
+    master, slave = os.openpty()
+    tty.setraw(slave)
+    link = Path(link)
+    if link.is_symlink() or link.exists():
+        link.unlink()
+    link.symlink_to(os.ttyname(slave))
+    t0, sim0 = time.monotonic(), plant.time
+    buf = bytearray()
+    packets = goal_writes = 0
+    torque_ever = False
+    next_status = 0.0
+    zs: list[float] = []
+    zs_torque: list[float] = []  # base height while any servo holds torque
+    try:
+        while True:
+            now = time.monotonic() - t0
+            if duration and now >= duration:
+                break
+            plant.advance_to(sim0 + now)
+            r, _, _ = select.select([master], [], [], 0.002)
+            if r:
+                buf += os.read(master, 4096)
+                for pkt in _take_packets(buf):
+                    port.write(pkt)
+                    packets += 1
+                    if (
+                        pkt[4] in (ft.WRITE, ft.SYNC_WRITE)
+                        and len(pkt) > 5
+                        and pkt[5] == ft.ADDR_GOAL_POSITION
+                    ):
+                        goal_writes += 1
+                    torque_ever |= any(plant.torque_on.values())
+                    reply = port.read(4096)
+                    if reply:
+                        os.write(master, reply)
+            if now >= next_status:
+                z = float(plant.base_position()[2])
+                zs.append(z)
+                if any(plant.torque_on.values()):
+                    zs_torque.append(z)
+                log(
+                    f"t={now:6.2f}s base_z={z:.3f} m torque={'on' if any(plant.torque_on.values()) else 'off'}"
+                )
+                next_status += status_every
+    except KeyboardInterrupt:
+        pass
+    finally:
+        link.unlink(missing_ok=True)
+        os.close(master)
+        os.close(slave)
+    return {
+        "emulated": True,
+        "duration_s": round(time.monotonic() - t0, 2),
+        "packets": packets,
+        "goal_writes": goal_writes,
+        "torque_ever_on": torque_ever,
+        "base_z_m": [round(z, 4) for z in zs],
+        "base_z_with_torque_m": [round(z, 4) for z in zs_torque],
+        "torque_on": any(plant.torque_on.values()),
+    }

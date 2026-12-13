@@ -65,7 +65,11 @@
   8 割以上を完走し、トロット以上に完走することを要求する
 - [x] 旋回の指令（ヨーレート）: トロットが旋回し（各足の支持速度 v + ω×p）、学習環境・ランタイム・ゲート・ブラウザのシミュレーションがヨーの指令を扱う。
   旋回のポリシー `robots/q1/policies/ppo_turn.json`（±0.6 rad/s で学習）がゲートの旋回試験（±0.45 rad/s）を通過した。実機では、ゲートで試した旋回速度までしか許さない。HM1（二脚）は未対応
-- [ ] ros2_control のハードウェアプラグイン
+- [x] ros2_control のハードウェアプラグイン: `integrations/ros2_control/rhw_feetech_hardware`（C++、Feetech のバス）。
+  生成する description パッケージに `control.launch.py`（`hardware:=mock|feetech`）と controllers.yaml を加えた。
+  疑似端末に出したバスのエミュレータ（`rhw hw emulate-bus`）で、起立・読み取り専用・拒否を CI で確かめる（ROS 2 Jazzy）。
+  実機では未検証
+- [ ] **(実機)** ros2_control のプラグインを実機で読み取り専用で動かし、角度が `rhw hw read` と一致することを確かめる
 - [x] ブラウザ内シミュレーション: viewer の「Simulate」で、公式の MuJoCo WebAssembly 版（`@mujoco/mujoco`）が同じ scene.xml と
   同じ制御器（トロット + ポリシー）を動かす。CI で Python の学習環境との一致を検査する
 
