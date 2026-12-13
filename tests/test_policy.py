@@ -53,3 +53,43 @@ def test_ppo_smoke(tmp_path):
     pol, hist = train(partial(make_env, "q1", None, tmp_path), cfg, log=lambda s: None)
     assert len(hist) == 2 and "validation" in hist[-1]
     assert pol(np.zeros(46)).shape == (12,)  # 45 + heading
+
+
+def test_ppo_fine_tunes_from_a_policy(tmp_path):
+    """--init: the run starts from the given policy (it is the first validation candidate), not from 0."""
+    pytest.importorskip("torch")
+    import dataclasses
+
+    from rhw.rl.env import make_env
+    from rhw.rl.ppo import PPOConfig, train
+
+    rng = np.random.default_rng(0)
+    sizes = [46, 128, 128, 12]
+    start = MLPPolicy(
+        [rng.normal(0, 0.05, (o, i)) for i, o in zip(sizes[:-1], sizes[1:])],
+        [np.zeros(o) for o in sizes[1:]],
+        np.zeros(46),
+        np.ones(46),
+    )
+    path = tmp_path / "start.json"
+    path.write_text(start.to_json({}))
+    cfg = PPOConfig(
+        total_steps=1,
+        workers=1,
+        envs_per_worker=1,
+        horizon=4,
+        minibatch=4,
+        eval_episodes=1,
+        init_from=str(path),
+    )
+    logs = []
+    pol, _ = train(partial(make_env, "q1", None, tmp_path), cfg, log=logs.append)
+    assert any("validation @ -1" in s for s in logs)
+    assert logs[0].startswith("  validation @ -1") and "* best" in logs[0]
+    if not any("* best" in s for s in logs[1:]):  # training did not beat it: the start policy is returned
+        x = rng.normal(size=46)
+        np.testing.assert_allclose(pol(x), start(x))
+    with pytest.raises(ValueError, match="hidden sizes"):
+        train(
+            partial(make_env, "q1", None, tmp_path), dataclasses.replace(cfg, hidden=(64,)), log=logs.append
+        )

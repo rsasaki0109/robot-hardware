@@ -473,7 +473,13 @@ def cmd_rl_train(a) -> int:
         from .rl.ppo import PPOConfig
         from .rl.ppo import train as train_ppo
 
-        cfg = PPOConfig(total_steps=a.steps, seed=a.seed, workers=a.workers, init_log_std=a.init_log_std)
+        cfg = PPOConfig(
+            total_steps=a.steps,
+            seed=a.seed,
+            workers=a.workers,
+            init_log_std=a.init_log_std,
+            init_from=a.init or "",
+        )
         vec = None
         if a.backend == "warp":  # batched MuJoCo Warp simulation (GPU); validation stays on the reference env
             from .catalog import load_catalog
@@ -678,6 +684,9 @@ def main(argv=None) -> int:
             )
             f.add_argument(
                 "--init-log-std", type=float, default=-1.0, help="PPO: initial exploration log std"
+            )
+            f.add_argument(
+                "--init", help="PPO: fine-tune this policy JSON (e.g. under stronger disturbances)"
             )
             f.add_argument("-o", "--output")
         else:

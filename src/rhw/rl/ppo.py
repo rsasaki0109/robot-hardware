@@ -8,7 +8,7 @@ Design notes:
 - the policy mean starts at exactly 0 (last layer zero-initialised): training starts from the open-loop
   trot, like ARS, instead of from random flailing;
 - the episode time limit is a truncation: its value is bootstrapped, falls are true terminations;
-- the best policy on fixed validation seeds is kept (the zero policy included).
+- the best policy on fixed validation seeds is kept (the zero policy, or the ``init_from`` policy, included).
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ class PPOConfig:
     entropy: float = 0.0
     hidden: tuple[int, ...] = (128, 128)
     init_log_std: float = -1.0
+    init_from: str = ""  # policy JSON (same hidden sizes) to fine-tune, e.g. under stronger disturbances
     seed: int = 0
     eval_every: int = 10  # updates
     eval_episodes: int = 16
@@ -168,6 +169,26 @@ def train(factory, cfg: PPOConfig, log=print, vec=None):
     net = AC()
     opt = torch.optim.Adam(net.parameters(), lr=cfg.lr)
     stats = _RunningStats(od, probe.obs_sd_floor)
+    init = None
+    if cfg.init_from:
+        from pathlib import Path
+
+        from .policy import load_policy
+
+        init, _ = load_policy(Path(cfg.init_from).read_text())
+        lin = [m for m in net.pi if hasattr(m, "weight")]
+        if not isinstance(init, MLPPolicy) or [W.shape for W in init.weights] != [
+            tuple(m.weight.shape) for m in lin
+        ]:
+            raise ValueError(f"{cfg.init_from}: not an MLP policy with hidden sizes {cfg.hidden}")
+        with torch.no_grad():
+            for m, W, b in zip(lin, init.weights, init.biases):
+                m.weight.copy_(torch.as_tensor(W, dtype=torch.float32))
+                m.bias.copy_(torch.as_tensor(b, dtype=torch.float32))
+        # its normaliser, weighted like 100 updates of data, so it drifts slowly
+        stats.n = 100 * n_env * cfg.horizon // max(1, n_env // 4)
+        stats.mean = np.array(init.mu, float)
+        stats.m2 = np.array(init.sd, float) ** 2 * (stats.n - 1)
     if vec is None:
         vec = VecEnv(factory, workers, cfg.envs_per_worker, cfg.seed)
     stats.update(vec.obs)
@@ -181,7 +202,7 @@ def train(factory, cfg: PPOConfig, log=print, vec=None):
 
     def validate(tag):
         nonlocal best, best_score
-        pol = _export(net, stats) if tag >= 0 else LinearPolicy.zeros(od, ad)
+        pol = _export(net, stats) if tag >= 0 else (init or LinearPolicy.zeros(od, ad))
         if tag >= 0:  # the numpy export must reproduce the torch policy mean exactly
             o = vec.obs[:8]
             with torch.no_grad():
