@@ -72,7 +72,8 @@ jobs:
       - name: Plugin on the emulator (stand up, read-only, refusals)
         run: |
           source /opt/ros/jazzy/setup.bash && source "$RUNNER_TEMP/ws/install/setup.bash"
-          PATH=/opt/rhw/bin:$PATH RHW_ROS2=1 pytest -q tests/test_ros2_control.py
+          # ROS puts its pytest plugins (launch_testing) on PYTHONPATH; the rhw venv does not need them
+          PATH=/opt/rhw/bin:$PATH RHW_ROS2=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 pytest -q tests/test_ros2_control.py
 
   build:
     runs-on: ubuntu-latest
