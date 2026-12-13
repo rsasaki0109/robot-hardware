@@ -43,14 +43,17 @@ def observation(
     period: float,
     q_nominal: np.ndarray,
     heading_error: float | None = None,
+    command_yaw: float | None = None,
 ) -> np.ndarray:
     """``heading_error`` (rad, IMU yaw relative to the commanded heading) is appended before the phase when the
-    policy observes it (policies with ``env.observe_heading``)."""
+    policy observes it (policies with ``env.observe_heading``). ``command_yaw`` (rad/s) follows the speed
+    command in policies trained with turning (``env.command_yaw`` not (0, 0)); None leaves it out."""
     ph = 2 * np.pi * (t / period)
     parts = [
         gravity_body,
         np.asarray(gyro_body) * GYRO_OBS_SCALE,
         [command_vx * 4],
+        [] if command_yaw is None else [command_yaw],
         np.asarray(q) - q_nominal,
         np.asarray(dq) * 0.1,
         last_action,

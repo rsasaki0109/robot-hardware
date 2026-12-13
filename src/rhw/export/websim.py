@@ -26,6 +26,7 @@ from ..rl.env import EnvConfig
 from ..rl.policy import design_digest
 
 VX_GRID = tuple(round(0.025 * i, 3) for i in range(13))  # 0 .. 0.30 m/s
+YAW_GRID = (-0.6, -0.3, 0.0, 0.3, 0.6)  # rad/s, the browser's turn commands
 
 
 def websim_json(robot, out: Path) -> dict | None:
@@ -52,16 +53,23 @@ def websim_json(robot, out: Path) -> dict | None:
     else:
         joints = [n for leg in robot.meta["legs"].values() for n in leg["joints"]]
     n_steps = int(round(period / cfg.control_dt))
-    trot = []
-    for vx in vx_grid:
-        rows = []
-        for k in range(n_steps):
-            if biped:  # the periodic part; the browser applies the fade-in itself (ramp_s)
-                q = dict(zip(joints, gait._table_q(k * cfg.control_dt, vx)))
-            else:
-                q = gait.joint_targets(k * cfg.control_dt, vx)
-            rows.append([round(float(q[n]), 6) for n in joints])
-        trot.append(rows)
+
+    def table(wz: float) -> list:
+        out_ = []
+        for vx in vx_grid:
+            rows = []
+            for k in range(n_steps):
+                if biped:  # the periodic part; the browser applies the fade-in itself (ramp_s)
+                    q = dict(zip(joints, gait._table_q(k * cfg.control_dt, vx)))
+                else:
+                    q = gait.joint_targets(k * cfg.control_dt, vx, wz=wz)
+                rows.append([round(float(q[n]), 6) for n in joints])
+            out_.append(rows)
+        return out_
+
+    trot = table(0.0)
+    yaw_grid = [] if biped else list(YAW_GRID)  # the trot turns (TrotGait wz); the biped table does not
+    trot_yaw = [trot if w == 0 else table(w) for w in yaw_grid]
 
     policies = []
     pol_dir = ROBOTS_DIR / robot.meta.get("design", robot.name) / "policies"
@@ -106,6 +114,8 @@ def websim_json(robot, out: Path) -> dict | None:
         "balance": [list(b) for b in gait.params.balance] if biped else [],
         "leg_joints": [j for js in robot.meta["biped"]["legs"].values() for j in js] if biped else [],
         "trot": trot,  # [vx][k][joint] rad at t = k * control_dt
+        "yaw_grid": yaw_grid,  # turning commands (rad/s) with a table each: trot_yaw[i] is trot at yaw_grid[i]
+        "trot_yaw": trot_yaw,
         "policies": policies,
     }
     (out / "websim.json").write_text(json.dumps(data, separators=(",", ":")))

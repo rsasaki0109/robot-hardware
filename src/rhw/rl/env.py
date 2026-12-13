@@ -81,6 +81,9 @@ class EnvConfig:
     episode_s: float = 10.0
     action_scale: float = 0.25  # rad per unit action, residual on the trot targets
     command_vx: tuple[float, float] = (0.05, 0.25)
+    # yaw-rate command range (rad/s); (0, 0) = walk straight, and the observation has no yaw command (the
+    # layout of policies trained before turning)
+    command_yaw: tuple[float, float] = (0.0, 0.0)
     period: float = 0.4
     step_height: float = 0.02
     randomize: bool = True
@@ -171,12 +174,15 @@ class LocomotionEnv:
             ms = robot.meta.get("hardware", {}).get("safety", {}).get("max_goal_step", np.inf)
         self.max_goal_step = float(ms)
         m.actuator_forcerange[:] *= self.torque_limit
-        self.obs_dim = 3 + 3 + 1 + 3 * m.nu + 2 + int(self.cfg.observe_heading)
+        if self.observe_yaw and robot.meta.get("biped"):
+            raise NotImplementedError("turning commands: the biped gait table has no turning")
+        self.obs_dim = 3 + 3 + 1 + int(self.observe_yaw) + 3 * m.nu + 2 + int(self.cfg.observe_heading)
         # lower bound for observation normalisation: signals that are ~constant under the baseline (e.g. the
         # last action, which is 0) must not be amplified into a feedback loop once the policy acts
         self.obs_sd_floor = np.full(self.obs_dim, 0.05)
-        self.obs_sd_floor[7 : 7 + m.nu] = 0.1  # joint position residuals (rad)
-        self.obs_sd_floor[7 + 2 * m.nu : 7 + 3 * m.nu] = 0.3
+        j0 = 7 + int(self.observe_yaw)  # first joint position residual
+        self.obs_sd_floor[j0 : j0 + m.nu] = 0.1  # joint position residuals (rad)
+        self.obs_sd_floor[j0 + 2 * m.nu : j0 + 3 * m.nu] = 0.3
         self.act_dim = m.nu
         self.rng = np.random.default_rng()
         self.calib_bound = np.zeros(m.nu)
@@ -187,8 +193,14 @@ class LocomotionEnv:
             self.calib_bound = self.cfg.calib_scale * np.array([e.get(n, 0.0) for n in self.act_names])
         self.calib_off = np.zeros(m.nu)
 
+    @property
+    def observe_yaw(self) -> bool:
+        return tuple(self.cfg.command_yaw) != (0.0, 0.0)
+
     # ----------------------------------------------------------------------------------------- API
-    def reset(self, seed: int | None = None, command_vx: float | None = None):
+    def reset(
+        self, seed: int | None = None, command_vx: float | None = None, command_yaw: float | None = None
+    ):
         if seed is not None:
             self.rng = np.random.default_rng(seed)
         self._randomize()
@@ -207,6 +219,10 @@ class LocomotionEnv:
             mujoco.mj_step(self.m, self.d)
         lo, hi = self.cfg.command_vx
         self.cmd = float(self.rng.uniform(lo, hi)) if command_vx is None else float(command_vx)
+        lo_w, hi_w = self.cfg.command_yaw
+        self.cmd_yaw = float(self.rng.uniform(lo_w, hi_w)) if command_yaw is None else float(command_yaw)
+        if self.cmd_yaw and not self.observe_yaw:
+            raise ValueError("a yaw command needs EnvConfig.command_yaw (the policy must observe it)")
         self.t = 0.0
         self.last_action = np.zeros(self.act_dim)
         self.last_target = self.d.ctrl.copy()
@@ -221,11 +237,13 @@ class LocomotionEnv:
         self.imu_tilt = _axis_angle(self.rng.normal(size=3), tilt)  # IMU orientation error (fusion + mount)
         self.pushes.dv_mps = self.cfg.push_dv if self.cfg.randomize else 0.0
         self.pushes.start(self.rng, 0.0)
-        return self._obs(), {"command_vx": self.cmd, "delay_s": self.delay_sub * self.m.opt.timestep}
+        info = {"command_vx": self.cmd, "command_yaw": self.cmd_yaw}
+        return self._obs(), {**info, "delay_s": self.delay_sub * self.m.opt.timestep}
 
     def step(self, action: np.ndarray):
         a = np.clip(np.asarray(action, float), -1.0, 1.0)
-        base = self.gait.joint_targets(self.t, self.cmd, imu=self.imu)
+        kw = {"wz": self.cmd_yaw} if self.cmd_yaw else {}
+        base = self.gait.joint_targets(self.t, self.cmd, imu=self.imu, **kw)
         target = np.array([base[n] for n in self.act_names]) + self.cfg.action_scale * a
         target = np.clip(target, self.ctrl_lo, self.ctrl_hi)
         # same clamp as FeetechBus.safe_targets: the runtime cannot send larger steps either
@@ -243,14 +261,18 @@ class LocomotionEnv:
         self.t += self.cfg.control_dt
         obs = self._obs()
         g = self._gravity_body()
-        # the command is "walk straight along the start heading (world x)": velocities in the world frame,
-        # so turning away is penalised (heading-frame velocity let early policies drift in yaw)
-        vx, vy = float(self.d.qvel[0]), float(self.d.qvel[1])
-        yaw = self._yaw()
+        # the command is "walk along the reference heading": the start heading (world x) turning at the yaw
+        # command, psi_ref = cmd_yaw * t. Velocities in that reference frame (not the body frame, which let
+        # early policies drift in yaw), so turning away from it is penalised
+        psi = self.cmd_yaw * self.t
+        c, s_ = np.cos(psi), np.sin(psi)
+        vx = float(c * self.d.qvel[0] + s_ * self.d.qvel[1])
+        vy = float(-s_ * self.d.qvel[0] + c * self.d.qvel[1])
+        yaw = wrap(self._yaw() - psi)
         w = self.cfg.weights
         terms = {
             "track_vx": np.exp(-((vx - self.cmd) ** 2) / 0.01),
-            "track_lat": np.exp(-(vy**2 + 0.1 * self.d.qvel[5] ** 2) / 0.01),
+            "track_lat": np.exp(-(vy**2 + 0.1 * (self.d.qvel[5] - self.cmd_yaw) ** 2) / 0.01),
             "heading": np.exp(-(yaw**2) / 0.02),
             "alive": 1.0,
             "tilt": float(g[0] ** 2 + g[1] ** 2),
@@ -309,7 +331,7 @@ class LocomotionEnv:
         self.q_prev = q
         heading = None
         if self.cfg.observe_heading:
-            heading = wrap(self._yaw() - self.yaw0 + self.heading_drift * self.t)
+            heading = wrap(self._yaw() - self.yaw0 - self.cmd_yaw * self.t + self.heading_drift * self.t)
         o = observation(
             self.imu_tilt @ self._gravity_body(),  # what the IMU reports; rewards use the true one
             gyro,
@@ -321,6 +343,7 @@ class LocomotionEnv:
             self.cfg.period,
             self.q_nom,
             heading,
+            self.cmd_yaw if self.observe_yaw else None,
         )
         if self.cfg.randomize and self.rand.obs_noise:
             o[:-2] += self.rng.normal(0, self.rand.obs_noise, o.size - 2)

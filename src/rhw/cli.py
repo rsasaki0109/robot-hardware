@@ -361,6 +361,7 @@ def cmd_run(a) -> int:
             a.torque_limit,
             require_gate=True,
             operator=functools.partial(Printing, decline=a.decline),
+            command_yaw=a.yaw,
         )
         print(json.dumps(out, indent=1))
         return 0 if out["stopped"] == "completed" else 1
@@ -391,6 +392,7 @@ def cmd_run(a) -> int:
             **out["gate"],
             "seeds": seeds,
             "command_vx": a.vx,
+            "turn_yaw": (out.get("turn") or {}).get("command_yaw", 0.0),
             "duration_s": a.duration,
             "policy": out["policy"],
             "open_loop_trot": out["open_loop_trot"],
@@ -424,7 +426,7 @@ def _run_hardware(a) -> int:
     # file-only checks first: nothing is opened if the policy or the configuration is not ready
     from .bringup import check_gate
 
-    failed = [k for k, v in check_gate(json.loads(text), robot, a.vx, a.duration).items() if not v]
+    failed = [k for k, v in check_gate(json.loads(text), robot, a.vx, a.duration, a.yaw).items() if not v]
     if failed:
         raise SystemExit(
             f"refusing: {failed}. Only a policy that passed the emulator gate for this design, speed and "
@@ -438,7 +440,9 @@ def _run_hardware(a) -> int:
     sess = open_session(robot, Path(a.out) / robot.name, emulate=False, port=a.port)
     imu = bno.open_real(cfg, sess.clock)
     tl = a.torque_limit if a.torque_limit is not None else hw["safety"]["torque_limit"]
-    res = guided_run(robot, text, sess.bus, imu, sess.clock, ConsoleOperator(), a.vx, a.duration, tl)
+    res = guided_run(
+        robot, text, sess.bus, imu, sess.clock, ConsoleOperator(), a.vx, a.duration, tl, command_yaw=a.yaw
+    )
     import datetime
 
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -461,6 +465,7 @@ def _rl_factory(a):
         terrain_m=getattr(a, "terrain", 0.0),
         push_dv=getattr(a, "push", 0.0),
         calib_scale=getattr(a, "calib", 0.0),
+        command_yaw=(-abs(getattr(a, "yaw", 0.0)), abs(getattr(a, "yaw", 0.0))),
     )
     if getattr(a, "action_scale", None) is not None:
         cfg = dataclasses.replace(cfg, action_scale=a.action_scale)
@@ -663,6 +668,13 @@ def main(argv=None) -> int:
         "--no-stress", action="store_true", help="skip the stress runs (the gate then fails: stress_tested)"
     )
     r.add_argument("--vx", type=float, help="commanded speed (default: the robot's meta.eval_vx, else 0.15)")
+    r.add_argument(
+        "--yaw",
+        type=float,
+        default=0.0,
+        help="commanded yaw rate (rad/s), --guided and hardware only: needs a turning policy whose gate turned "
+        "at least this fast (the gate's own turn runs are automatic)",
+    )
     r.add_argument("--duration", type=float, default=10.0)
     r.add_argument("--torque-limit", type=float, help="fraction of stall torque (default: hardware.yaml)")
     r.add_argument(
@@ -716,6 +728,13 @@ def main(argv=None) -> int:
             type=float,
             default=0.0,
             help="calibration error: joint zeros off by up to this x the jig's worst-case error (gate: 1)",
+        )
+        f.add_argument(
+            "--yaw",
+            type=float,
+            default=0.0,
+            help="turning: yaw-rate commands uniform in [-yaw, yaw] rad/s (the policy observes the command; "
+            "0 = walk straight). eval: must match the policy",
         )
         f.set_defaults(fn=fn)
     a = p.parse_args(argv)

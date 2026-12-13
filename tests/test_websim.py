@@ -72,7 +72,7 @@ const out = {{}};
 for (const pol of {policies}) {{
   const model = loadModel(mj, files);
   const sim = new WebSim(mj, model, cfg, pol ? JSON.parse(readFileSync(B + pol)) : null);
-  sim.reset({vx});
+  sim.reset({vx}, {yaw});
   for (let i = 0; i < {steps}; i++) sim.step();
   out[pol || 'trot'] = Array.from(sim.d.qpos);
   sim.delete(); model.delete();
@@ -99,6 +99,7 @@ def test_browser_sim_matches_python_env(q1_build, tmp_path):
             steps=steps,
             policies="[null, 'policies/ppo_walk.json']",
             vx=0.15,
+            yaw=0,
         )
     )
     js = json.loads(subprocess.run(["node", str(script)], capture_output=True, text=True, check=True).stdout)
@@ -118,6 +119,79 @@ def test_browser_sim_matches_python_env(q1_build, tmp_path):
         for _ in range(steps):
             obs, *_ = env.step(pol(obs) if pol else np.zeros(env.act_dim))
         np.testing.assert_allclose(js[key], env.d.qpos, atol=1e-5, err_msg=key)
+
+
+def test_turn_tables_are_the_python_gait(q1_build):
+    from rhw.catalog import load_catalog
+    from rhw.export.websim import YAW_GRID
+    from rhw.robots import load_robot
+
+    robot = load_robot("q1", None, None, load_catalog())
+    cfg = json.loads((q1_build / "websim.json").read_text())
+    gait = TrotGait(legs_from_robot(robot), robot.poses["stand"], period=cfg["period"])
+    assert cfg["yaw_grid"] == list(YAW_GRID) and 0.0 in YAW_GRID
+    iv = VX_GRID.index(0.15)
+    for iw, wz in enumerate(YAW_GRID):
+        tab = cfg["trot_yaw"][iw][iv]
+        for k in range(0, len(tab), 7):
+            q = gait.joint_targets(k * cfg["control_dt"], 0.15, wz=wz)
+            assert np.allclose(tab[k], [q[n] for n in cfg["joints"]], atol=1e-6)
+
+
+@pytest.mark.skipif(
+    not (os.environ.get("MUJOCO_WASM_DIR") and shutil.which("node")),
+    reason="needs node and MUJOCO_WASM_DIR (unpacked @mujoco/mujoco)",
+)
+def test_browser_sim_matches_python_env_turning(q1_build, tmp_path):
+    """A (random, small) linear policy trained with turning: the yaw command, the turning heading reference
+    and the turning trot table agree between the browser and the training env."""
+    from rhw.catalog import load_catalog
+    from rhw.rl.env import EnvConfig, LocomotionEnv
+    from rhw.rl.policy import load_policy
+    from rhw.robots import load_robot
+
+    cat = load_catalog()
+    robot = load_robot("q1", None, None, cat)
+    ecfg = EnvConfig(randomize=False, command_yaw=(-0.6, 0.6))
+    env = LocomotionEnv(q1_build / "scene.xml", robot, cat, ecfg)
+    rng = np.random.default_rng(0)
+    spec = {
+        "type": "linear_residual",
+        "robot": "q1",
+        "actuators": env.act_names,
+        "q_nominal": env.q_nom.tolist(),
+        "env": {
+            "control_dt": ecfg.control_dt,
+            "period": ecfg.period,
+            "step_height": ecfg.step_height,
+            "action_scale": ecfg.action_scale,
+            "observe_heading": ecfg.observe_heading,
+            "command_yaw": list(ecfg.command_yaw),
+        },
+        "M": (0.05 * rng.standard_normal((env.act_dim, env.obs_dim))).tolist(),
+        "mu": np.zeros(env.obs_dim).tolist(),
+        "sd": np.ones(env.obs_dim).tolist(),
+    }
+    (q1_build / "turn_test.json").write_text(json.dumps(spec))
+    steps = 10
+    script = tmp_path / "parity_turn.mjs"
+    script.write_text(
+        NODE_SCRIPT.format(
+            pkg=Path(os.environ["MUJOCO_WASM_DIR"]).resolve().as_posix(),
+            sim=(REPO_ROOT / "viewer" / "sim.js").as_posix(),
+            build=q1_build.as_posix(),
+            steps=steps,
+            policies="['turn_test.json']",
+            vx=0.15,
+            yaw=0.3,
+        )
+    )
+    js = json.loads(subprocess.run(["node", str(script)], capture_output=True, text=True, check=True).stdout)
+    pol, _ = load_policy((q1_build / "turn_test.json").read_text())
+    obs, _ = env.reset(seed=0, command_vx=0.15, command_yaw=0.3)
+    for _ in range(steps):
+        obs, *_ = env.step(pol(obs))
+    np.testing.assert_allclose(js["turn_test.json"], env.d.qpos, atol=1e-5)
 
 
 @pytest.fixture(scope="module")
@@ -169,6 +243,7 @@ def test_browser_sim_matches_python_env_biped(hm1_build, tmp_path):
             steps=steps,
             policies="[null]",
             vx=0.1,
+            yaw=0,
         )
     )
     js = json.loads(subprocess.run(["node", str(script)], capture_output=True, text=True, check=True).stdout)

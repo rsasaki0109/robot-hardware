@@ -213,7 +213,7 @@ async function resetSim() {
     const spec = pol ? await (await fetch(`${base}/${pol.file}`)).json() : null;
     if (simState.sim) simState.sim.delete();
     simState.sim = new WebSim(mujoco, simState.model, cfg, spec);
-    simState.sim.reset(parseFloat($("sim-vx").value));
+    simState.sim.reset(parseFloat($("sim-vx").value), parseFloat($("sim-yaw").value || "0"));
     syncSimPose();
     showSimState();
     return true;
@@ -258,6 +258,12 @@ async function setupSim(base) {
   vx.innerHTML = "";
   for (const v of cfg.vx_grid) vx.add(new Option(v.toFixed(3), String(v)));
   vx.value = String(cfg.vx_grid.reduce((a, b) => (Math.abs(b - 0.15) < Math.abs(a - 0.15) ? b : a)));
+  const yaw = $("sim-yaw");
+  yaw.innerHTML = "";
+  const yawGrid = cfg.yaw_grid && cfg.yaw_grid.length ? cfg.yaw_grid : [0];
+  for (const w of yawGrid) yaw.add(new Option(w === 0 ? "straight" : `${w > 0 ? "left" : "right"} ${Math.abs(w).toFixed(1)}`, String(w)));
+  yaw.value = "0";
+  $("sim-yaw-label").style.display = yawGrid.length > 1 ? "" : "none";
   showSimState("");
   $("sim-start").onclick = async () => {
     if (!simState.sim || simState.sim.fallen) { if (!(await resetSim())) return; }
@@ -267,7 +273,7 @@ async function setupSim(base) {
   };
   $("sim-stop").onclick = stopSim;
   $("sim-reset").onclick = resetSim;
-  ctrl.onchange = vx.onchange = () => { if (simState.sim) resetSim(); };
+  ctrl.onchange = vx.onchange = yaw.onchange = () => { if (simState.sim) resetSim(); };
 }
 
 // Point the camera at the whole robot from the default viewing direction (robots differ in size).

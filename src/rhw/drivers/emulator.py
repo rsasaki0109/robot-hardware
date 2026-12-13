@@ -169,6 +169,11 @@ class EmulatedPlant:
         """Ground truth for reports only (a real robot does not have it)."""
         return self.d.xpos[self.m.body(body).id].copy()
 
+    def base_yaw(self, body: str = "base") -> float:
+        """Ground-truth heading (rad), for reports only."""
+        R = self.d.xmat[self.m.body(body).id].reshape(3, 3)
+        return float(np.arctan2(R[1, 0], R[0, 0]))
+
 
 class EmulatedBno08x:
     """Byte-level BNO08x on I2C (implements ``bno08x.Transport``), sampling the MuJoCo base body.

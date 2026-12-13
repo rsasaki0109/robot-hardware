@@ -16,7 +16,6 @@ from __future__ import annotations
 import csv
 import dataclasses
 from dataclasses import dataclass, field
-from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -30,7 +29,7 @@ from .rl.policy import LinearPolicy, design_digest, load_policy
 class PolicyController:
     """Measurements in, joint targets out. Holds the only state the policy needs (time, last action, last q)."""
 
-    def __init__(self, robot: Robot, policy_json: str, command_vx: float):
+    def __init__(self, robot: Robot, policy_json: str, command_vx: float, command_yaw: float = 0.0):
         self.policy, self.spec = load_policy(policy_json)
         names = [j.name for j in robot.joints]
         if sorted(self.spec["actuators"]) != sorted(names):
@@ -48,6 +47,11 @@ class PolicyController:
         self.observe_heading = bool(env.get("observe_heading", False))
         self.heading0: float | None = None
         self.cmd = float(command_vx)
+        # turning: only policies trained with a yaw command observe it (env.command_yaw)
+        self.observe_yaw = tuple(env.get("command_yaw", (0.0, 0.0))) != (0.0, 0.0)
+        self.cmd_yaw = float(command_yaw)
+        if self.cmd_yaw and not self.observe_yaw:
+            raise ValueError("this policy was trained to walk straight: it cannot follow a yaw command")
         self.t = 0.0
         self.last_action = np.zeros(len(self.names))
         self.q_prev: np.ndarray | None = None
@@ -64,12 +68,23 @@ class PolicyController:
                 raise ValueError("this policy observes the heading: the IMU must provide it")
             if self.heading0 is None:
                 self.heading0 = heading
-            err = wrap(heading - self.heading0)
+            err = wrap(heading - self.heading0 - self.cmd_yaw * self.t)  # the reference heading turns
         obs = observation(
-            gravity, gyro, self.cmd, qa, dq, self.last_action, self.t, self.period, self.q_nom, err
+            gravity,
+            gyro,
+            self.cmd,
+            qa,
+            dq,
+            self.last_action,
+            self.t,
+            self.period,
+            self.q_nom,
+            err,
+            self.cmd_yaw if self.observe_yaw else None,
         )
         a = self.policy(obs)
-        base = self.gait.joint_targets(self.t, self.cmd, imu=(gravity, gyro))
+        kw = {"wz": self.cmd_yaw} if self.cmd_yaw else {}
+        base = self.gait.joint_targets(self.t, self.cmd, imu=(gravity, gyro), **kw)
         target = np.clip(np.array([base[n] for n in self.names]) + self.scale * a, self.lo, self.hi)
         self.q_prev, self.last_action = qa, a
         self.t += self.dt
@@ -137,7 +152,7 @@ def walk(
         sent = bus.write_positions(ctrl(q, g, w, heading))
         row = {"t": round(clock.now() - t1, 4), "tilt_deg": round(tilt, 2)}
         if ground_truth is not None:
-            row.update(dict(zip(("x", "y", "z"), np.round(ground_truth(), 4))))
+            row.update(dict(zip(("x", "y", "z", "yaw"), np.round(ground_truth(), 4))))
         row.update({f"q_{n}": round(v, 4) for n, v in q.items()})
         row.update({f"cmd_{n}": round(v, 4) for n, v in sent.items()})
         res.rows.append(row)
@@ -221,6 +236,7 @@ def rehearse_once(
     require_gate: bool = False,
     operator=None,
     stress: Stress | None = None,
+    command_yaw: float = 0.0,
 ) -> dict:
     """The guided bring-up (rhw.bringup) on one emulated robot: hidden servo parameters, delay, mounting
     offsets and IMU errors; an emulated operator does the physical steps (jig, floor). It seats the robot on
@@ -250,13 +266,28 @@ def rehearse_once(
     if stress and getattr(op, "pushes", False) is None:
         op.pushes, op.push_seed = Pushes(stress.push_dv), seed + 31
     tl = torque_limit if torque_limit is not None else robot.meta["hardware"]["safety"]["torque_limit"]
-    truth = partial(sess.plant.base_position, robot.root)
+
+    def truth():  # position and heading: reports only
+        return np.r_[sess.plant.base_position(robot.root), sess.plant.base_yaw(robot.root)]
+
     b = guided_run(
-        robot, policy_json, sess.bus, imu, sess.clock, op, command_vx, duration, tl, require_gate, truth
+        robot,
+        policy_json,
+        sess.bus,
+        imu,
+        sess.clock,
+        op,
+        command_vx,
+        duration,
+        tl,
+        require_gate,
+        truth,
+        command_yaw=command_yaw,
     )
     w = b.walk or RunResult(stopped=b.stopped)
     x0, x1 = b.x_walk or (truth(), truth())
-    walked = w.steps * (PolicyController(robot, policy_json, command_vx).dt)
+    walked = w.steps * (PolicyController(robot, policy_json, command_vx, command_yaw).dt)
+    yaws = np.unwrap([r["yaw"] for r in w.rows]) if len(w.rows) > 1 else np.zeros(2)
     summary = {
         "seed": seed,
         "stopped": "completed" if b.ok else b.stopped,
@@ -268,8 +299,10 @@ def rehearse_once(
         "max_tilt_deg": round(w.max_tilt_deg, 1),
         "torque_limit": tl,
         "command_vx": command_vx,
+        "command_yaw": command_yaw,
+        "mean_yaw_rate": round(float(yaws[-1] - yaws[0]) / walked, 3) if walked else 0.0,
         "stress": dataclasses.asdict(stress) if stress else None,
-        "policy_params_match": PolicyController(robot, policy_json, command_vx).params_match,
+        "policy_params_match": PolicyController(robot, policy_json, command_vx, command_yaw).params_match,
         "imu_packets_dropped_walking": getattr(w, "imu_dropped", 0),
         "bringup": b.measured,
         "jig_seat_error_max_deg": round(float(np.degrees(max(seat.values()))), 2),
@@ -324,7 +357,9 @@ def rehearse(
     if baseline:
         _, spec = load_policy(policy_json)
         n = len(spec["actuators"])
-        obs_dim = 7 + 3 * n + 2 + int(spec["env"].get("observe_heading", False))
+        env = spec["env"]
+        yaw_obs = tuple(env.get("command_yaw", (0.0, 0.0))) != (0.0, 0.0)
+        obs_dim = 7 + int(yaw_obs) + 3 * n + 2 + int(env.get("observe_heading", False))
         zero = LinearPolicy.zeros(obs_dim, n).to_json(spec)
         b = [rehearse_once(robot, build_dir, zero, s, command_vx, duration, torque_limit) for s in seeds]
         out["open_loop_trot"] = _aggregate(b, command_vx)
@@ -346,19 +381,59 @@ def rehearse(
                 "policy": _aggregate(ps, command_vx),
                 "open_loop_trot": _aggregate(bs, command_vx),
             }
-        out["gate"] = gate(out["policy"], out["open_loop_trot"], st)
+        tr = None
+        if yaw_obs:  # a turning policy: turn left and right on the flat floor, against the turning trot
+            wz = turn_command(env)
+            cmds = [(s, wz if i % 2 == 0 else -wz) for i, s in enumerate(seeds)]
+            pt = [
+                rehearse_once(
+                    robot, build_dir, policy_json, s, command_vx, duration, torque_limit, command_yaw=w
+                )
+                for s, w in cmds
+            ]
+            bt = [
+                rehearse_once(robot, build_dir, zero, s, command_vx, duration, torque_limit, command_yaw=w)
+                for s, w in cmds
+            ]
+            tr = out["turn"] = {
+                "command_yaw": wz,
+                "policy": _aggregate_turn(pt),
+                "open_loop_trot": _aggregate_turn(bt),
+            }
+        out["gate"] = gate(out["policy"], out["open_loop_trot"], st, turn=tr, turning=yaw_obs)
     return out
+
+
+TURN_GATE_FRACTION = 0.75  # the gate turns at this fraction of the largest trained yaw command
+
+
+def turn_command(env: dict) -> float:
+    """The gate's turn rate (rad/s) for a policy's training config."""
+    lo, hi = env.get("command_yaw", (0.0, 0.0))
+    return round(TURN_GATE_FRACTION * max(abs(lo), abs(hi)), 3)
+
+
+def _aggregate_turn(runs: list[dict]) -> dict:
+    err = np.array([r["mean_yaw_rate"] - r["command_yaw"] for r in runs])
+    return {
+        "completed": int(sum(r["stopped"] == "completed" for r in runs)),
+        "runs": len(runs),
+        "yaw_tracking_rmse": round(float(np.sqrt(np.mean(err**2))), 3),
+    }
 
 
 STRESS_MIN_COMPLETION = 0.8  # ASSUMPTION: share of stress runs a policy must finish
 
 
-def gate(policy: dict, trot: dict, stress: dict | None = None) -> dict:
+def gate(
+    policy: dict, trot: dict, stress: dict | None = None, turn: dict | None = None, turning: bool = False
+) -> dict:
     """A policy may go to hardware only if, on the emulated robots, it never does worse than the open-loop trot:
     it completes every run, tracks the commanded speed at least as well and drifts sideways no more; and under
     the stress disturbances (rough floor, shoves) it finishes most runs and at least as many as the trot.
     Without stress results, or with conditions milder than the robot's standard (``standard_stress``), the gate
-    fails (``stress_tested``, ``stress_at_least_standard``)."""
+    fails (``stress_tested``, ``stress_at_least_standard``). A turning policy (trained with yaw commands) must
+    also complete every turn run and track the yaw rate at least as well as the turning trot (``turn``)."""
     checks = {
         "trained_on_current_design": policy["params_match"],
         "completes_all_runs": policy["completed"] == policy["runs"],
@@ -375,4 +450,10 @@ def gate(policy: dict, trot: dict, stress: dict | None = None) -> dict:
         )
         checks["stress_completes_most_runs"] = sp["completed"] >= STRESS_MIN_COMPLETION * sp["runs"]
         checks["stress_no_fewer_completions_than_trot"] = sp["completed"] >= sb["completed"]
+    if turning:
+        checks["turn_tested"] = turn is not None
+        if turn is not None:
+            tp, tb = turn["policy"], turn["open_loop_trot"]
+            checks["turn_completes_all_runs"] = tp["completed"] == tp["runs"]
+            checks["turn_tracks_yaw_at_least_as_well"] = tp["yaw_tracking_rmse"] <= tb["yaw_tracking_rmse"]
     return {"pass": all(checks.values()), **checks}

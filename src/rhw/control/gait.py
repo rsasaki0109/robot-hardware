@@ -29,10 +29,15 @@ class TrotGait:
             p[2] += body_drop
             self.home[name] = p
 
-    def foot_targets(self, t: float, vx: float = 0.0, vy: float = 0.0) -> dict[str, np.ndarray]:
+    def foot_targets(
+        self, t: float, vx: float = 0.0, vy: float = 0.0, wz: float = 0.0
+    ) -> dict[str, np.ndarray]:
+        """Foot positions in the body frame. ``wz`` (rad/s) turns: each foot's stance sweep is the ground's
+        velocity under it in the body frame, v + wz x p (a turn about the body origin)."""
         out = {}
-        stride = np.array([vx, vy]) * self.period * self.duty
         for name, home in self.home.items():
+            v = np.array([vx - wz * home[1], vy + wz * home[0]])
+            stride = v * self.period * self.duty
             ph = (t / self.period + TROT_OFFSETS.get(name, 0.0)) % 1.0
             p = home.copy()
             if ph < self.duty:  # stance: sweep backwards
@@ -46,10 +51,13 @@ class TrotGait:
             out[name] = p
         return out
 
-    def joint_targets(self, t: float, vx: float = 0.0, vy: float = 0.0, imu=None) -> dict[str, float]:
-        """``imu`` is accepted for the same call as ``BipedGait`` and ignored: the trot has no feedback."""
+    def joint_targets(
+        self, t: float, vx: float = 0.0, vy: float = 0.0, imu=None, wz: float = 0.0
+    ) -> dict[str, float]:
+        """``imu`` is accepted for the same call as ``BipedGait`` and ignored: the trot has no feedback.
+        ``wz``: yaw rate (rad/s), see ``foot_targets``."""
         q = {}
-        for name, p in self.foot_targets(t, vx, vy).items():
+        for name, p in self.foot_targets(t, vx, vy, wz).items():
             leg = self.legs[name]
             q.update(dict(zip(leg.joints, leg.ik(p))))
         return q

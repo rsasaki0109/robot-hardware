@@ -88,6 +88,9 @@ export class WebSim {
     const env = (spec && spec.env) || {};
     this.actionScale = env.action_scale ?? this.cfg.action_scale;
     this.observeHeading = env.observe_heading ?? false;
+    // policies trained with turning observe the yaw command (rhw.rl.env EnvConfig.command_yaw)
+    const cy = env.command_yaw || [0, 0];
+    this.observeYaw = cy[0] !== 0 || cy[1] !== 0;
     // rhw.control.biped balance feedback: the policy's own gait gains, else the current design's
     const bal = (spec && spec.gait && spec.gait.params && spec.gait.params.balance) || this.cfg.balance || [];
     this.balance = [];
@@ -104,12 +107,22 @@ export class WebSim {
     }
   }
 
-  reset(vx) {
+  reset(vx, yaw = 0) {
     const { mj, m, d, cfg } = this;
     const iv = cfg.vx_grid.findIndex((v) => Math.abs(v - vx) < 1e-9);
     if (iv < 0) throw new Error(`command ${vx} is not on the tabulated grid`);
     this.iv = iv;
     this.cmd = cfg.vx_grid[iv];
+    // turning (rhw.control.gait.TrotGait wz): one tabulated trot per yaw command
+    this.table = cfg.trot;
+    this.cmdYaw = 0;
+    if (yaw !== 0) {
+      const iw = (cfg.yaw_grid || []).findIndex((w) => Math.abs(w - yaw) < 1e-9);
+      if (iw < 0) throw new Error(`turn command ${yaw} is not on the tabulated grid`);
+      if (this.policy && !this.observeYaw) throw new Error("this policy was trained to walk straight");
+      this.table = cfg.trot_yaw[iw];
+      this.cmdYaw = cfg.yaw_grid[iw];
+    }
     mj.mj_resetDataKeyframe(m, d, this.key);
     mj.mj_forward(m, d);
     const settle = Math.round(cfg.settle_s / m.opt.timestep);
@@ -142,11 +155,12 @@ export class WebSim {
       ...this.gravityBody(),
       d.qvel[3] * 0.25, d.qvel[4] * 0.25, d.qvel[5] * 0.25, // freejoint angular velocity is body-frame
       this.cmd * 4,
+      ...(this.observeYaw ? [this.cmdYaw] : []),
       ...q.map((v, i) => v - this.qNom[i]),
       ...dq.map((v) => v * 0.1),
       ...this.lastAction,
     ];
-    if (this.observeHeading) o.push(wrap(this.yaw() - this.yaw0));
+    if (this.observeHeading) o.push(wrap(this.yaw() - this.yaw0 - this.cmdYaw * this.t)); // reference heading turns
     o.push(Math.sin(ph), Math.cos(ph));
     return o;
   }
@@ -154,8 +168,8 @@ export class WebSim {
   step() {
     const { mj, m, d, cfg } = this;
     const n = cfg.joints.length;
-    const kk = this.k % cfg.trot[this.iv].length;
-    let base = cfg.trot[this.iv][kk];
+    const kk = this.k % this.table[this.iv].length;
+    let base = this.table[this.iv][kk];
     if (cfg.ramp_s > 0) {
       // bipeds (rhw.control.biped.BipedGait.joint_targets): the speed rises over 2 ramp_s (rows interpolated
       // between the tabulated speeds) and the pattern fades in from the stand pose over ramp_s

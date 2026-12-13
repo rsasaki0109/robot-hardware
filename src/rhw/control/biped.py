@@ -307,9 +307,13 @@ class BipedGait:
             dq[i] += ka * pitch + kr * gyro_body[1] if is_pitch else ka * roll + kr * gyro_body[0]
         return dq
 
-    def joint_targets(self, t: float, vx: float = 0.0, vy: float = 0.0, imu=None) -> dict[str, float]:
+    def joint_targets(
+        self, t: float, vx: float = 0.0, vy: float = 0.0, imu=None, wz: float = 0.0
+    ) -> dict[str, float]:
         """``imu``: (gravity in the body frame, gyro rad/s) as the IMU reports them, for the balance feedback;
-        None runs the table open loop."""
+        None runs the table open loop. Turning (``wz``) is not tabulated."""
+        if wz:
+            raise NotImplementedError("the biped gait table has no turning")
         a, b = self.start_factors(t)
         q = self._table_q(t, b * vx)
         fb = self.balance_offsets(*imu) if imu is not None else np.zeros(len(self.joints))

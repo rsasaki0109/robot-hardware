@@ -217,7 +217,7 @@ def _at_least_fixed_stress(conditions: dict | None) -> bool:
     )
 
 
-def check_gate(spec: dict, robot, command_vx: float, duration: float) -> dict:
+def check_gate(spec: dict, robot, command_vx: float, duration: float, command_yaw: float = 0.0) -> dict:
     """A policy may move hardware only within what passed the emulator gate."""
     from .rl.policy import design_digest
 
@@ -236,6 +236,8 @@ def check_gate(spec: dict, robot, command_vx: float, duration: float) -> dict:
         "trained_on_current_design": spec.get("design_digest") == design_digest(robot),
         "same_command_as_gate": g.get("command_vx") is not None and abs(command_vx - g["command_vx"]) < 1e-9,
         "no_longer_than_gate": g.get("duration_s") is not None and duration <= g["duration_s"] + 1e-9,
+        # turning only as fast as the gate's turn runs (which a straight-walking policy never had)
+        "turn_within_gate": abs(command_yaw) <= abs(g.get("turn_yaw", 0.0)) + 1e-9,
     }
     return checks
 
@@ -252,9 +254,10 @@ def guided_run(
     torque_limit: float,
     require_gate: bool = True,
     ground_truth=None,
+    command_yaw: float = 0.0,
 ) -> BringupResult:
     res = BringupResult()
-    ctrl = PolicyController(robot, policy_json, command_vx)
+    ctrl = PolicyController(robot, policy_json, command_vx, command_yaw)
     stand = robot.poses["stand"]
     biped = bool(robot.meta.get("biped"))
 
@@ -285,7 +288,7 @@ def guided_run(
     try:
         # 0 preflight: nothing moves
         if require_gate:
-            for k, v in check_gate(ctrl.spec, robot, command_vx, duration).items():
+            for k, v in check_gate(ctrl.spec, robot, command_vx, duration, command_yaw).items():
                 need(v, k, "run the emulator gate (rhw run --emulate --seeds 10 --baseline --record)")
         missing = [n for n, j in bus.joints.items() if not bus.ping(j.id)]
         need(not missing, "servos_answer", f"no reply from {missing}")
@@ -395,7 +398,11 @@ def guided_run(
             need(tilt < STAND_MAX_TILT_DEG, "stands_unsupported", f"tilt {tilt:.0f} deg")
 
         # 4 walk
-        ask("walk", f"Walk {duration:.0f} s at {command_vx:.2f} m/s. It stops itself above 45 deg of tilt.")
+        turn = f", turning at {command_yaw:+.2f} rad/s" if command_yaw else ""
+        ask(
+            "walk",
+            f"Walk {duration:.0f} s at {command_vx:.2f} m/s{turn}. It stops itself above 45 deg of tilt.",
+        )
         x0 = ground_truth() if ground_truth else None
         dropped0 = imu.dropped
         res.walk = walk(bus, imu, clock, ctrl, duration, ground_truth=ground_truth, monitor=monitor)
