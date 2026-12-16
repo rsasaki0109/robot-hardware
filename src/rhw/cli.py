@@ -96,9 +96,13 @@ def cmd_site(a) -> int:
             shutil.copytree(
                 d, site / "robots" / d.name, ignore=shutil.ignore_patterns("*.step", "ros2", "sweep")
             )
-            robots.append(d.name)
-    (site / "robots" / "index.json").write_text(json.dumps(robots))
-    print(f"site with {robots} -> {site}")
+            meta = json.loads((d / "robot.json").read_text())
+            robots.append({"name": d.name, "label": meta.get("label", d.name), "kind": meta.get("kind", "")})
+    # walking robots first, a design before its variants, the test stand last
+    order = {"quadruped": 0, "humanoid": 1, "hexapod": 2, "robot": 3, "test stand": 4}
+    robots.sort(key=lambda r: (order.get(r["kind"], 3), "_" in r["name"], r["name"]))
+    (site / "robots" / "index.json").write_text(json.dumps(robots, ensure_ascii=False))
+    print(f"site with {[r['name'] for r in robots]} -> {site}")
     return 0
 
 

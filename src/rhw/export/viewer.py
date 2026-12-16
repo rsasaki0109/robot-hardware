@@ -7,6 +7,28 @@ from ..build import BuildResult
 from .websim import has_websim
 
 
+def robot_kind(robot) -> str:
+    """What the robot is, in one word, for people choosing it in the viewer."""
+    if robot.meta.get("fixed_base"):
+        return "test stand"
+    if robot.meta.get("biped"):
+        return "humanoid"
+    n = len(robot.meta.get("legs") or {})
+    return {4: "quadruped", 6: "hexapod"}.get(n, "robot")
+
+
+KIND_ICON = {"quadruped": "🐕", "humanoid": "🤖", "test stand": "🔧", "hexapod": "🐜"}
+
+
+def robot_label(robot) -> str:
+    """Viewer menu label, e.g. "🐕 Q1 · quadruped" or "🐕 Q1 · quadruped · xl430 servos"."""
+    kind = robot_kind(robot)
+    name = robot.meta.get("design", robot.name)
+    label = f"{KIND_ICON.get(kind, '')} {name.upper() if kind != 'test stand' else name} · {kind}".strip()
+    variant = robot.meta.get("variant")
+    return f"{label} · {variant} servos" if variant else label
+
+
 def _visual(v) -> dict:
     return {
         "name": v.name,
@@ -43,6 +65,8 @@ def viewer_json(res: BuildResult) -> dict:
     return {
         "name": robot.name,
         "title": robot.meta.get("title", robot.name),
+        "kind": robot_kind(robot),
+        "label": robot_label(robot),
         "status": robot.meta.get("status", "UNVERIFIED"),
         "root": robot.root,
         "links": links,

@@ -348,12 +348,14 @@ async function loadRobot(name) {
 
 async function main() {
   resize();
-  const robots = await (await fetch("robots/index.json")).json();
+  // index.json: [{name, label, kind}] (older sites: [name])
+  const robots = (await (await fetch("robots/index.json")).json()).map((r) => (typeof r === "string" ? { name: r, label: r } : r));
   const sel = $("robot-select");
-  for (const r of robots) sel.add(new Option(r, r));
+  for (const r of robots) sel.add(new Option(r.label, r.name));
+  const names = robots.map((r) => r.name);
   const wanted = new URLSearchParams(location.search).get("robot");
-  // q1 first: the robot that walks in the browser (bench1 sorts first but is a fixed test stand)
-  sel.value = robots.includes(wanted) ? wanted : robots.includes("q1") ? "q1" : robots[0];
+  // the site lists walking robots first (rhw site)
+  sel.value = names.includes(wanted) ? wanted : names[0];
   sel.onchange = () => {
     history.replaceState(null, "", `?robot=${encodeURIComponent(sel.value)}`);
     loadRobot(sel.value);

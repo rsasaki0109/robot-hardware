@@ -42,10 +42,10 @@ a { color: inherit; }
 @media (max-width: 760px) {
   body { height: auto; min-height: 100dvh; display: block; }
   header { position: sticky; top: 0; z-index: 3; background: var(--bg); gap: 8px; padding: 6px 10px; flex-wrap: nowrap; }
-  header strong { font-size: 13px; white-space: nowrap; }
-  header select { font-size: 16px; padding: 4px 6px; }
+  header strong { display: none; }
+  header select { font-size: 16px; padding: 4px 6px; flex: 1 1 0; min-width: 0; }
   #title { display: none; }
-  .badge { font-size: 11px; padding: 2px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .badge { font-size: 11px; padding: 2px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; max-width: 48%; }
   main { display: block; }
   #canvas-wrap { position: sticky; top: 41px; z-index: 2; height: 48dvh; background: var(--bg); border-bottom: 1px solid var(--line); }
   #overlay { font-size: 11px; }
