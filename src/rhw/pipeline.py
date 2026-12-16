@@ -88,6 +88,16 @@ def run(
             if robot.meta.get("legs") or robot.meta.get("biped"):
                 walk = walk_test(model, robot, vx=float(robot.meta.get("walk_test_vx", 0.15)))
             results += C.check_sim(stand, walk)
+            if robot.meta.get("snake"):
+                from .control.serpenoid import MODES, crawl_test
+
+                crawls = [crawl_test(model, robot, mode) for mode in MODES]
+                results += C.check_crawl(crawls)
+                # the gaits' peak torques take the place of the walk's in the saturation check
+                peak = {
+                    j: max(c["joint_torque_max"][j] for c in crawls) for j in crawls[0]["joint_torque_max"]
+                }
+                walk = {"joint_torque_max": peak, "crawl": crawls}
             results += C.check_torque(res, stand, walk)
 
     report = {
@@ -106,7 +116,12 @@ def run(
             "body_size_mm": robot.meta.get("body_size_mm"),
             "stand_height_m": round(stand["z_final"], 4) if stand and "z_final" in stand else None,
             "stand_torque_max_nm": round(max(stand["joint_torque_max"].values()), 3) if stand else None,
-            "walk_mean_vx": round(walk["mean_vx"], 3) if walk else None,
+            "walk_mean_vx": round(walk["mean_vx"], 3) if walk and "mean_vx" in walk else None,
+            **(
+                {"crawl_speed_mps": {c["mode"]: round(c["speed_mps"], 3) for c in walk["crawl"]}}
+                if walk and "crawl" in walk
+                else {}
+            ),
         },
         "links": {
             k: {"mass_kg": round(v.mass, 5), "com_m": [round(x, 5) for x in v.com]}

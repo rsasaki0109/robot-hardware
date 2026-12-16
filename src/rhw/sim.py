@@ -33,7 +33,8 @@ def _tilt_deg(quat_wxyz) -> float:
 
 
 def _foot_geom_ids(m: mujoco.MjModel) -> set[int]:
-    return {i for i in range(m.ngeom) if m.geom(i).name.endswith("_foot")}
+    """Geoms allowed to touch the floor: feet, and a snake's belly (its whole underside is the contact)."""
+    return {i for i in range(m.ngeom) if m.geom(i).name.endswith(("_foot", "_belly"))}
 
 
 def stand_test(m: mujoco.MjModel, robot: Robot, duration: float = 3.0) -> dict:

@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+# S1 design parameters (millimetres / radians). Edit here, then `rhw build s1`.
+name: s1
+title: "S1: 10-DoF snake (pitch-yaw servo modules, FDM printed)"
+status: UNVERIFIED  # no physical prototype has been built from this revision yet
+actuator: feetech_sts3215_12v
+material: petg
+clearance: 0.3            # servo pocket clearance per side
+mount_screw_clearance: 2.4  # mm, clearance hole for the M2 screws into the servo case (ASSUMPTION: M2, see catalog)
+modules: 10               # servo joints, alternating pitch (odd) and yaw (even) from the head
+module:
+  pitch: 60.0             # distance between successive joint axes
+  plate: 2.0              # housing plates on the servo top/bottom faces
+  side_wall: 2.5          # housing side walls
+  crossbar: 4.0           # wall between the yoke and the housing
+  yoke_gap: 3.0           # servo bottom face to yoke arm
+  yoke_arm: 4.0           # yoke arm thickness
+  yoke_width: 24.0        # yoke arm width (round end diameter at the joint)
+  skin: 48.0              # square collision envelope of a module (cross-section)
+head:
+  length: 124.0           # electronics bay: computer + IMU side by side, adapter and buck above
+  width: 64.0
+  height: 48.0
+  wall: 2.5
+  lid: 2.5
+tail:
+  length: 84.0            # battery bay behind the last yoke
+  wall: 2.5
+limits: [-1.5, 1.5]      # from the interference sweep (±1.8 rad collides)
+friction: 0.5             # PETG on a hard floor (ASSUMPTION)
+gait:                     # serpenoid gaits (rhw.control.serpenoid), open loop
+  period: 2.0             # s
+  wavelength: 8.0         # joints per spatial wave
+  sidewind: {yaw: 0.7, pitch: 0.35}
+  vertical: {pitch: 0.6}  # travelling vertical wave: crawls forward
+  roll: {amplitude: 0.5}
+printer:
+  bed: [220.0, 220.0, 220.0]

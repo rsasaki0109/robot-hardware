@@ -171,7 +171,7 @@ function stopSim() {
 // the play button over the canvas mirrors Start/Stop
 function syncFab() {
   const b = $("fab-play");
-  b.textContent = simState.running ? "■ Stop" : "▶ Walk";
+  b.textContent = simState.running ? "■ Stop" : `▶ ${(simState.cfg && simState.cfg.verb) || "Walk"}`;
   b.classList.toggle("running", simState.running);
 }
 
@@ -264,7 +264,7 @@ async function setupSim(base, simulate) {
   const cfg = (simState.cfg = await r.json());
   const ctrl = $("sim-ctrl");
   ctrl.innerHTML = "";
-  ctrl.add(new Option(cfg.ramp_s > 0 ? "open-loop gait" : "open-loop trot", ""));
+  ctrl.add(new Option(cfg.ramp_s > 0 || cfg.vx_labels ? "open-loop gait" : "open-loop trot", ""));
   for (const p of cfg.policies) {
     const note = p.current_design ? (p.gate_pass ? "gate PASS" : "gate not passed") : "trained on a DIFFERENT design";
     ctrl.add(new Option(`${p.name} (${note})`, p.name));
@@ -273,8 +273,12 @@ async function setupSim(base, simulate) {
   if (best) ctrl.value = best.name;
   const vx = $("sim-vx");
   vx.innerHTML = "";
-  for (const v of cfg.vx_grid) vx.add(new Option(v.toFixed(3), String(v)));
-  vx.value = String(cfg.vx_grid.reduce((a, b) => (Math.abs(b - 0.15) < Math.abs(a - 0.15) ? b : a)));
+  // snakes name their gaits (websim.json vx_labels); walkers offer speeds in m/s
+  const labels = cfg.vx_labels;
+  cfg.vx_grid.forEach((v, i) => vx.add(new Option(labels ? labels[i] : v.toFixed(3), String(v))));
+  vx.value = String(labels ? cfg.vx_grid[0] : cfg.vx_grid.reduce((a, b) => (Math.abs(b - 0.15) < Math.abs(a - 0.15) ? b : a)));
+  $("sim-vx-name").textContent = cfg.command_label || "speed";
+  $("sim-vx-unit").style.display = labels ? "none" : "";
   const yaw = $("sim-yaw");
   yaw.innerHTML = "";
   const yawGrid = cfg.yaw_grid && cfg.yaw_grid.length ? cfg.yaw_grid : [0];
@@ -282,6 +286,7 @@ async function setupSim(base, simulate) {
   yaw.value = "0";
   $("sim-yaw-label").style.display = yawGrid.length > 1 ? "" : "none";
   showSimState("");
+  syncFab();
   $("sim-start").onclick = async () => {
     if (!simState.sim || simState.sim.fallen) { if (!(await resetSim())) return; }
     simState.running = true;

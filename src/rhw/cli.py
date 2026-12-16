@@ -99,7 +99,7 @@ def cmd_site(a) -> int:
             meta = json.loads((d / "robot.json").read_text())
             robots.append({"name": d.name, "label": meta.get("label", d.name), "kind": meta.get("kind", "")})
     # walking robots first, a design before its variants, the test stand last
-    order = {"quadruped": 0, "humanoid": 1, "hexapod": 2, "robot": 3, "test stand": 4}
+    order = {"quadruped": 0, "humanoid": 1, "hexapod": 2, "snake": 3, "robot": 4, "test stand": 5}
     robots.sort(key=lambda r: (order.get(r["kind"], 3), "_" in r["name"], r["name"]))
     (site / "robots" / "index.json").write_text(json.dumps(robots, ensure_ascii=False))
     print(f"site with {[r['name'] for r in robots]} -> {site}")
@@ -352,14 +352,17 @@ def cmd_sysid_demo(a) -> int:
 
 def cmd_run(a) -> int:
     """Run a trained policy through the real driver stack: guided bring-up on hardware, or the emulator."""
+    from .robots import load_robot
     from .runtime import DEFAULT_STRESS, Stress, rehearse, standard_stress
 
+    if load_robot(a.robot).meta.get("snake"):
+        raise SystemExit(
+            f"{a.robot} is a snake: the runtime runs legged policies only (snake gaits are sim-only)"
+        )
     if not a.emulate:
         if not a.ack:
             raise SystemExit(f"this moves real hardware. Read SAFETY.md, then add {HW_ACK}")
         return _run_hardware(a)
-    from .robots import load_robot
-
     robot = load_robot(a.robot)
     if a.vx is None:
         a.vx = float(robot.meta.get("eval_vx", 0.15))

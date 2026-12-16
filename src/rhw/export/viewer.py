@@ -13,11 +13,13 @@ def robot_kind(robot) -> str:
         return "test stand"
     if robot.meta.get("biped"):
         return "humanoid"
+    if robot.meta.get("snake"):
+        return "snake"
     n = len(robot.meta.get("legs") or {})
     return {4: "quadruped", 6: "hexapod"}.get(n, "robot")
 
 
-KIND_ICON = {"quadruped": "🐕", "humanoid": "🤖", "test stand": "🔧", "hexapod": "🐜"}
+KIND_ICON = {"quadruped": "🐕", "humanoid": "🤖", "test stand": "🔧", "hexapod": "🐜", "snake": "🐍"}
 
 
 def robot_label(robot) -> str:

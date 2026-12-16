@@ -30,8 +30,9 @@ YAW_GRID = (-0.6, -0.3, 0.0, 0.3, 0.6)  # rad/s, the browser's turn commands
 
 
 def has_websim(robot) -> bool:
-    """A walking robot (legs or a biped gait, a stand pose, a floating base) gets the browser simulation."""
-    walking = "legs" in robot.meta or bool(robot.meta.get("biped"))
+    """A walking or crawling robot (legs, a biped gait or a snake; a stand pose, a floating base) gets the
+    browser simulation."""
+    walking = "legs" in robot.meta or bool(robot.meta.get("biped")) or bool(robot.meta.get("snake"))
     return walking and not robot.meta.get("fixed_base") and "stand" in robot.poses
 
 
@@ -40,6 +41,8 @@ def websim_json(robot, out: Path) -> dict | None:
     biped = bool(robot.meta.get("biped"))
     if not has_websim(robot):
         return None
+    if robot.meta.get("snake"):
+        return _snake_websim(robot, out)
     from ..robots import ROBOTS_DIR
 
     cfg = EnvConfig()
@@ -112,6 +115,7 @@ def websim_json(robot, out: Path) -> dict | None:
         "torque_limit": float(safety.get("torque_limit", 1.0)),
         "max_goal_step": float(safety.get("max_goal_step", 1e9)),
         "tick": 2 * np.pi / 4096,
+        "base_body": robot.root,
         "fall_tilt_deg": 45.0,
         "fall_height_m": float(robot.meta.get("fall_height", 0.04)),
         "vx_grid": vx_grid,
@@ -123,6 +127,73 @@ def websim_json(robot, out: Path) -> dict | None:
         "yaw_grid": yaw_grid,  # turning commands (rad/s) with a table each: trot_yaw[i] is trot at yaw_grid[i]
         "trot_yaw": trot_yaw,
         "policies": policies,
+    }
+    (out / "websim.json").write_text(json.dumps(data, separators=(",", ":")))
+    return data
+
+
+SNAKE_COMMANDS = (  # (gait, direction, menu label): the browser's "speed" menu for a snake
+    ("sidewind", 1, "sidewind left"),
+    ("sidewind", -1, "sidewind right"),
+    ("roll", 1, "roll left"),
+    ("roll", -1, "roll right"),
+    ("vertical", 1, "inch forward"),
+    ("vertical", -1, "inch back"),
+)
+
+
+def _snake_websim(robot, out: Path) -> dict:
+    """Snakes: one tabulated period of each serpenoid gait (``rhw.control.serpenoid``), selected by index
+    (``vx_grid`` holds 0..n-1 and ``vx_labels`` names them). The browser fades the amplitude in over
+    ``amp_ramp_s`` as ``SerpenoidGait.joint_targets`` does. No policies: the snake runs open loop."""
+    from ..control.serpenoid import SerpenoidGait
+
+    cfg = EnvConfig()
+    safety = robot.meta.get("hardware", {}).get("safety", {})
+    joints = list(robot.meta["snake"]["joints"])
+    tables = []
+    period = None
+    for mode, direction, _ in SNAKE_COMMANDS:
+        g = SerpenoidGait(robot, mode, direction)
+        period = g.period
+        n_steps = int(round(g.period / cfg.control_dt))
+        # sample after the fade-in (t + period has the same phase), so rows hold the full amplitude
+        rows = []
+        for k in range(n_steps):
+            q = g.joint_targets(k * cfg.control_dt + g.period)
+            rows.append([round(float(q[n]), 6) for n in joints])
+        tables.append(rows)
+    dst = out / "policies"
+    if dst.exists():
+        shutil.rmtree(dst)
+    data = {
+        "status": "UNVERIFIED: simulation of a design that has not been built",
+        "scene": "scene.xml",
+        "keyframe": "stand",
+        "joints": joints,
+        "q_nominal": [float(robot.poses["stand"][n]) for n in joints],
+        "control_dt": cfg.control_dt,
+        "period": period,
+        "ramp_s": 0.0,
+        "amp_ramp_s": period,
+        "settle_s": cfg.settle_s,
+        "action_scale": cfg.action_scale,
+        "torque_limit": float(safety.get("torque_limit", 1.0)),
+        "max_goal_step": float(safety.get("max_goal_step", 1e9)),
+        "tick": 2 * np.pi / 4096,
+        "base_body": robot.root,
+        "fall_tilt_deg": 180.0,  # a snake does not fall over (rolling is one of its gaits)
+        "fall_height_m": -1.0,
+        "vx_grid": list(range(len(SNAKE_COMMANDS))),
+        "vx_labels": [c[2] for c in SNAKE_COMMANDS],
+        "command_label": "gait",
+        "verb": "Crawl",
+        "balance": [],
+        "leg_joints": [],
+        "trot": tables,  # [command][k][joint] rad at t = k * control_dt (after the fade-in)
+        "yaw_grid": [],
+        "trot_yaw": [],
+        "policies": [],
     }
     (out / "websim.json").write_text(json.dumps(data, separators=(",", ":")))
     return data

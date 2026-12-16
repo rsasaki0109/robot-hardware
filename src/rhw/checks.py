@@ -381,6 +381,25 @@ def check_bom(bom: dict) -> list[CheckResult]:
     ]
 
 
+def check_crawl(crawls: list[dict], min_progress: float = 0.05) -> list[CheckResult]:
+    """Snakes (``meta.snake``): each open-loop serpenoid gait must move the body at least ``min_progress`` m in
+    its intended direction (left for sidewind/roll, head first for vertical) on the flat floor."""
+    out = []
+    for c in crawls:
+        ok = c["progress_m"] > min_progress
+        out.append(
+            CheckResult(
+                f"sim.crawl.{c['mode']}",
+                "pass" if ok else "fail",
+                f"{c['mode']}: moved {c['progress_m']:.2f} m in its direction in {c['duration']} s "
+                f"({c['speed_mps'] * 100:.1f} cm/s; forward {c['forward_m']:+.2f} m, lateral {c['lateral_m']:+.2f} m)",
+                value=round(c["progress_m"], 4),
+                limit=min_progress,
+            )
+        )
+    return out
+
+
 def check_sim(stand: dict, walk: dict | None) -> list[CheckResult]:
     out = [
         CheckResult(

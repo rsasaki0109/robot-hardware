@@ -76,7 +76,7 @@ export class WebSim {
     this.hi = this.act.map((i) => m.actuator_ctrlrange[2 * i + 1]);
     // the runtime writes the hardware.yaml torque-limit register; LocomotionEnv trains with it
     for (let i = 0; i < 2 * m.nu; i++) m.actuator_forcerange[i] *= cfg.torque_limit;
-    this.base = m.body("base").id;
+    this.base = m.body(cfg.base_body || "base").id;
     this.key = m.key(cfg.keyframe).id;
     this.substeps = Math.max(1, Math.round(cfg.control_dt / m.opt.timestep));
     this.setPolicy(policySpec);
@@ -186,6 +186,11 @@ export class WebSim {
         const q = (1 - h) * q0 + h * r1[j];
         return cfg.q_nominal[j] + r * (q - cfg.q_nominal[j]);
       });
+    }
+    if (cfg.amp_ramp_s > 0) {
+      // snakes (rhw.control.serpenoid.SerpenoidGait): the wave's amplitude fades in over amp_ramp_s
+      const r = Math.min(1, this.t / cfg.amp_ramp_s);
+      base = base.map((q, j) => cfg.q_nominal[j] + r * (q - cfg.q_nominal[j]));
     }
     if (this.balance.length) {
       // BipedGait.balance_offsets with an ideal IMU (the browser sim has no IMU error), not faded in

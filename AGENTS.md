@@ -106,6 +106,9 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
   interference sweep. Its baseline gait is `rhw.control.biped` (periodic LIPM + whole-body IK on the MuJoCo model,
   tabulated per speed; `params.yaml: gait`). `rhw.control.gait.make_gait` picks the trot or the biped gait; a biped
   policy stores the gait table (`spec["gait"]`) so the runtime needs no MuJoCo.
+- `robots/s1/` is a 10-DoF snake: one printed module repeated, rolled 90° on even links (joints alternate pitch
+  and yaw). Its link bellies (`<link>_belly` geoms) are its floor contacts. Its gaits are `rhw.control.serpenoid`
+  (sidewind, roll, vertical; open loop), checked by `sim.crawl.*` (`meta.snake`). No policy, gate or runtime yet.
 - `robots/q1/` is the first robot. `robot.py` may define `checks(res)` for robot-specific rules.
 - `catalog/` holds purchased parts and materials. `docs/` holds research, architecture, ADRs and the roadmap.
 
