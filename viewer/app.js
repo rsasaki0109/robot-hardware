@@ -238,9 +238,13 @@ function stepSim(now) {
   if (sim.fallen) stopSim();
 }
 
-async function setupSim(base) {
+async function setupSim(base, simulate) {
   disposeSim();
   simState.base = base;
+  if (simulate === false) {  // fixed-base robots have no websim.json (robot.json "simulate")
+    $("sim-section").style.display = "none";
+    return;
+  }
   const r = await fetch(`${base}/websim.json`);
   $("sim-section").style.display = r.ok ? "" : "none";
   if (!r.ok) return;
@@ -303,7 +307,7 @@ async function loadRobot(name) {
   robotRoot = await buildRobot(base, data);
   scene.add(robotRoot);
   renderPanels(base, data, bom, report);
-  await setupSim(base);
+  await setupSim(base, data.simulate);
   applyPose(data, data.poses.stand ? "stand" : Object.keys(data.poses)[0]);
   frameRobot();
   for (const id of ["show-purchased", "show-printed"]) {

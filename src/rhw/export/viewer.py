@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from ..build import BuildResult
+from .websim import has_websim
 
 
 def _visual(v) -> dict:
@@ -47,6 +48,7 @@ def viewer_json(res: BuildResult) -> dict:
         "links": links,
         "joints": joints,
         "poses": robot.poses,
+        "simulate": has_websim(robot),  # websim.json exists (the viewer does not ask for it otherwise)
         # fixtures are drawn in the root link frame, with the robot in the fixture's pose
         "fixtures": [
             {

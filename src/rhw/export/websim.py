@@ -29,10 +29,16 @@ VX_GRID = tuple(round(0.025 * i, 3) for i in range(13))  # 0 .. 0.30 m/s
 YAW_GRID = (-0.6, -0.3, 0.0, 0.3, 0.6)  # rad/s, the browser's turn commands
 
 
+def has_websim(robot) -> bool:
+    """A walking robot (legs or a biped gait, a stand pose, a floating base) gets the browser simulation."""
+    walking = "legs" in robot.meta or bool(robot.meta.get("biped"))
+    return walking and not robot.meta.get("fixed_base") and "stand" in robot.poses
+
+
 def websim_json(robot, out: Path) -> dict | None:
     """Write ``websim.json`` (and ``policies/*.json``) into ``out``; None for robots without a walking gait."""
     biped = bool(robot.meta.get("biped"))
-    if robot.meta.get("fixed_base") or not ("legs" in robot.meta or biped) or "stand" not in robot.poses:
+    if not has_websim(robot):
         return None
     from ..robots import ROBOTS_DIR
 
