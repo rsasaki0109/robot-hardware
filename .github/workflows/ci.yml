@@ -58,9 +58,11 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends ros-jazzy-ros2-control ros-jazzy-ros2-controllers \
-            python3-venv python3-colcon-common-extensions g++ libgl1 libglu1-mesa libegl1 libxrender1 libxext6 libx11-6
+            python3-colcon-common-extensions g++ libgl1 libglu1-mesa libegl1 libxrender1 libxext6 libx11-6
+      # uv makes the venv without python3-venv (whose apt updates can lag the image's Python)
+      - uses: astral-sh/setup-uv@v5
       - name: rhw in a venv (ROS keeps the system Python)
-        run: python3 -m venv /opt/rhw && /opt/rhw/bin/pip install -e ".[dev]"
+        run: uv venv --python /usr/bin/python3 /opt/rhw && uv pip install --python /opt/rhw/bin/python -e ".[dev]"
       - name: Generate q1_description
         run: /opt/rhw/bin/rhw build q1
       - name: colcon build (plugin + description)
