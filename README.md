@@ -10,6 +10,10 @@ and a design report are all generated from it, and CI checks every change.
 > ⚠️ **Status: UNVERIFIED.** No design in this repository has been built or tested on real hardware
 > yet. Manufacturability and safety are **not** guaranteed. See [SAFETY.md](SAFETY.md).
 
+**Try it in the browser: <https://rsasaki0109.github.io/robot-hardware/>.** You can turn the robots, move
+their joints and run Q1 walking and turning in MuJoCo (WebAssembly). Simulation only: it does not show that the
+hardware will walk.
+
 ![Q1 in the browser viewer](docs/images/q1-viewer.png)
 
 ## なぜ作るのか
