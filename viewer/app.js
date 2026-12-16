@@ -38,6 +38,9 @@ function resize() {
   camera.updateProjectionMatrix();
 }
 window.addEventListener("resize", resize);
+new ResizeObserver(resize).observe(canvas.parentElement); // layout changes (phone rotation, panel reflow)
+if (matchMedia("(pointer: coarse)").matches)
+  $("overlay").textContent = "1 finger: rotate · pinch: zoom · 2 fingers: pan";
 
 const quat = (q) => new THREE.Quaternion(q[1], q[2], q[3], q[0]); // wxyz -> xyzw
 
@@ -162,6 +165,14 @@ const simState = { cfg: null, base: null, model: null, sim: null, running: false
 
 function stopSim() {
   simState.running = false;
+  syncFab();
+}
+
+// the play button over the canvas mirrors Start/Stop
+function syncFab() {
+  const b = $("fab-play");
+  b.textContent = simState.running ? "■ Stop" : "▶ Walk";
+  b.classList.toggle("running", simState.running);
 }
 
 function disposeSim() {
@@ -241,12 +252,14 @@ function stepSim(now) {
 async function setupSim(base, simulate) {
   disposeSim();
   simState.base = base;
+  $("sim-fab").hidden = true;
   if (simulate === false) {  // fixed-base robots have no websim.json (robot.json "simulate")
     $("sim-section").style.display = "none";
     return;
   }
   const r = await fetch(`${base}/websim.json`);
   $("sim-section").style.display = r.ok ? "" : "none";
+  $("sim-fab").hidden = !r.ok;
   if (!r.ok) return;
   const cfg = (simState.cfg = await r.json());
   const ctrl = $("sim-ctrl");
@@ -274,9 +287,12 @@ async function setupSim(base, simulate) {
     simState.running = true;
     simState.acc = 0;
     simState.last = performance.now();
+    syncFab();
   };
   $("sim-stop").onclick = stopSim;
   $("sim-reset").onclick = resetSim;
+  $("fab-play").onclick = () => (simState.running ? stopSim() : $("sim-start").onclick());
+  $("fab-reset").onclick = resetSim;
   ctrl.onchange = vx.onchange = yaw.onchange = () => { if (simState.sim) resetSim(); };
 }
 
@@ -336,8 +352,12 @@ async function main() {
   const sel = $("robot-select");
   for (const r of robots) sel.add(new Option(r, r));
   const wanted = new URLSearchParams(location.search).get("robot");
-  sel.value = robots.includes(wanted) ? wanted : robots[0];
-  sel.onchange = () => loadRobot(sel.value);
+  // q1 first: the robot that walks in the browser (bench1 sorts first but is a fixed test stand)
+  sel.value = robots.includes(wanted) ? wanted : robots.includes("q1") ? "q1" : robots[0];
+  sel.onchange = () => {
+    history.replaceState(null, "", `?robot=${encodeURIComponent(sel.value)}`);
+    loadRobot(sel.value);
+  };
   await loadRobot(sel.value);
 }
 

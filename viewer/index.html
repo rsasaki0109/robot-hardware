@@ -3,7 +3,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>robot-hardware viewer</title>
   <link rel="stylesheet" href="style.css">
   <script type="importmap">
@@ -24,6 +24,7 @@
   <main>
     <div id="canvas-wrap"><canvas id="c"></canvas>
       <div id="overlay">drag: rotate · scroll: zoom · right-drag: pan</div>
+      <div id="sim-fab" hidden><button id="fab-play" aria-label="start or stop the simulation">▶ Walk</button><button id="fab-reset" aria-label="reset the simulation">↺</button></div>
     </div>
     <aside>
       <section>

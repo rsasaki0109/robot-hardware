@@ -30,3 +30,33 @@ a { color: inherit; }
 .sim-row label { display: inline-block; }
 .sim-row select { font: inherit; }
 .sim-state { font-size: 12px; font-variant-numeric: tabular-nums; min-height: 1.5em; }
+
+/* simulation buttons over the canvas (mainly for phones: no scrolling to the panel) */
+#sim-fab { position: absolute; right: 10px; top: 10px; display: flex; gap: 6px; }
+#sim-fab[hidden] { display: none; }
+#sim-fab button { margin: 0; padding: 8px 14px; font-weight: 600; background: var(--bg); box-shadow: 0 1px 4px rgba(0,0,0,.15); }
+#sim-fab button.running { color: var(--fail); border-color: var(--fail); }
+#canvas-wrap canvas { touch-action: none; }
+
+/* phones and narrow windows: the 3D view on top (stays in view), panels scroll below it */
+@media (max-width: 760px) {
+  body { height: auto; min-height: 100dvh; display: block; }
+  header { position: sticky; top: 0; z-index: 3; background: var(--bg); gap: 8px; padding: 6px 10px; flex-wrap: nowrap; }
+  header strong { font-size: 13px; white-space: nowrap; }
+  header select { font-size: 16px; padding: 4px 6px; }
+  #title { display: none; }
+  .badge { font-size: 11px; padding: 2px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  main { display: block; }
+  #canvas-wrap { position: sticky; top: 41px; z-index: 2; height: 48dvh; background: var(--bg); border-bottom: 1px solid var(--line); }
+  #overlay { font-size: 11px; }
+  aside { width: auto; border-left: 0; padding: 0 12px calc(24px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; }
+  #sim-section { order: -1; }
+  button { padding: 8px 14px; font-size: 15px; }
+  .sim-row { gap: 8px 14px; }
+  .sim-row select { font-size: 16px; padding: 4px; }
+  .joint { grid-template-columns: 74px 1fr 44px; padding: 4px 0; }
+  .joint input { height: 28px; }
+  label { font-size: 14px; padding: 3px 0; }
+  table { font-size: 12px; }
+  td, th { word-break: break-word; }
+}
