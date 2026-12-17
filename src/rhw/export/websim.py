@@ -30,9 +30,9 @@ YAW_GRID = (-0.6, -0.3, 0.0, 0.3, 0.6)  # rad/s, the browser's turn commands
 
 
 def has_websim(robot) -> bool:
-    """A walking or crawling robot (legs, a biped gait or a snake; a stand pose, a floating base) gets the
-    browser simulation."""
-    walking = "legs" in robot.meta or bool(robot.meta.get("biped")) or bool(robot.meta.get("snake"))
+    """A walking, crawling or driving robot (legs, a biped gait, a snake or tracks; a stand pose, a floating
+    base) gets the browser simulation."""
+    walking = any(robot.meta.get(k) for k in ("legs", "biped", "snake", "tracked"))
     return walking and not robot.meta.get("fixed_base") and "stand" in robot.poses
 
 
@@ -43,6 +43,8 @@ def websim_json(robot, out: Path) -> dict | None:
         return None
     if robot.meta.get("snake"):
         return _snake_websim(robot, out)
+    if robot.meta.get("tracked"):
+        return _tracked_websim(robot, out)
     from ..robots import ROBOTS_DIR
 
     cfg = EnvConfig()
@@ -140,6 +142,67 @@ SNAKE_COMMANDS = (  # (gait, direction, menu label): the browser's "speed" menu 
     ("vertical", 1, "inch forward"),
     ("vertical", -1, "inch back"),
 )
+
+
+def _command_websim(robot, out: Path, joints: list[str], tables: list, labels: list[str], **extra) -> dict:
+    """websim.json for robots driven by a menu of named open-loop commands (one tabulated period each)."""
+    cfg = EnvConfig()
+    safety = robot.meta.get("hardware", {}).get("safety", {})
+    dst = out / "policies"
+    if dst.exists():
+        shutil.rmtree(dst)
+    data = {
+        "status": "UNVERIFIED: simulation of a design that has not been built",
+        "scene": "scene.xml",
+        "keyframe": "stand",
+        "joints": joints,
+        "q_nominal": [0.0 if robot.joint(n).wheel else float(robot.poses["stand"][n]) for n in joints],
+        "control_dt": cfg.control_dt,
+        "ramp_s": 0.0,
+        "settle_s": cfg.settle_s,
+        "action_scale": cfg.action_scale,
+        "torque_limit": float(safety.get("torque_limit", 1.0)),
+        "max_goal_step": float(safety.get("max_goal_step", 1e9)),
+        "tick": 2 * np.pi / 4096,
+        "base_body": robot.root,
+        "vx_grid": list(range(len(tables))),
+        "vx_labels": labels,
+        "balance": [],
+        "leg_joints": [],
+        "trot": tables,  # [command][k][joint] at t = k * control_dt
+        "yaw_grid": [],
+        "trot_yaw": [],
+        "policies": [],
+        **extra,
+    }
+    (out / "websim.json").write_text(json.dumps(data, separators=(",", ":")))
+    return data
+
+
+def _tracked_websim(robot, out: Path) -> dict:
+    """Tracked robots: constant sprocket speeds per command (``rhw.control.skid.COMMANDS``), velocity
+    actuators; the servo rate clamp (max_goal_step) ramps the speed as in ``skid.drive_test``."""
+    from ..control.skid import COMMANDS, command
+
+    t = robot.meta["tracked"]
+    joints = [t["left"], t["right"]]
+    tables = []
+    for name, _, _ in COMMANDS:
+        w = command(robot, name)
+        tables.append([[round(float(w[n]), 6) for n in joints]])
+    return _command_websim(
+        robot,
+        out,
+        joints,
+        tables,
+        [c[0] for c in COMMANDS],
+        period=EnvConfig().control_dt,
+        amp_ramp_s=0.0,
+        command_label="drive",
+        verb="Drive",
+        fall_tilt_deg=float(robot.meta.get("fall_tilt_deg", 60.0)),
+        fall_height_m=-1.0,
+    )
 
 
 def _snake_websim(robot, out: Path) -> dict:

@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+# C1 crawler. Mapping from model joints to physical servos. `sign` and `offset` (rad) must be CALIBRATED on
+# the real robot: offset = model angle at which the servo reads its centre position (2048).
+bus: feetech
+port: /dev/ttyACM0
+baudrate: 1000000
+safety:
+  # wheel mode: max_goal_step limits the change of the commanded speed per command (rad/s per 20 ms)
+  max_goal_step: 0.15     # rad per command, rate limit applied by the driver
+  torque_limit: 0.6       # fraction of max torque written to servos at startup (0..1)
+imu:
+  driver: bno08x
+  port: /dev/i2c-1
+  address: 0x4A           # 0x4B if SA0 is pulled high
+  rate_hz: 100
+  mount_rpy_deg: [0, 0, 0]  # board axes relative to the base frame, as designed (robot.py). CHECK: rhw hw imu
+  int_gpio: null          # "<gpiochip>:<line>" that H_INTN is wired to. Required on hardware; not chosen yet
+joints:                   # wheel mode (velocity). The idler and road wheels follow over the belt (no servo)
+  drive_L: {id: 1, sign: 1, offset: 0.0}
+  drive_R: {id: 2, sign: 1, offset: 0.0}

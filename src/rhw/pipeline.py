@@ -98,6 +98,15 @@ def run(
                     j: max(c["joint_torque_max"][j] for c in crawls) for j in crawls[0]["joint_torque_max"]
                 }
                 walk = {"joint_torque_max": peak, "crawl": crawls}
+            if robot.meta.get("tracked"):
+                from .control.skid import drive_test
+
+                drives = [drive_test(out / "scene.xml", robot, mode) for mode in ("straight", "spin", "step")]
+                results += C.check_drive(drives, robot)
+                peak = {
+                    j: max(d["joint_torque_max"][j] for d in drives) for j in drives[0]["joint_torque_max"]
+                }
+                walk = {"joint_torque_max": peak, "drive": drives}
             results += C.check_torque(res, stand, walk)
 
     report = {
@@ -112,7 +121,9 @@ def run(
             "cost_usd": bom["summary"]["total_usd"],
             "filament_g": bom["summary"]["filament_g"],
             "print_hours_est": bom["summary"]["print_hours_est"],
-            "dof": len(robot.joints),
+            "dof": sum(
+                1 for j in robot.joints if j.actuator
+            ),  # actuated; passive wheels and rollers excluded
             "body_size_mm": robot.meta.get("body_size_mm"),
             "stand_height_m": round(stand["z_final"], 4) if stand and "z_final" in stand else None,
             "stand_torque_max_nm": round(max(stand["joint_torque_max"].values()), 3) if stand else None,
@@ -120,6 +131,14 @@ def run(
             **(
                 {"crawl_speed_mps": {c["mode"]: round(c["speed_mps"], 3) for c in walk["crawl"]}}
                 if walk and "crawl" in walk
+                else {}
+            ),
+            **(
+                {
+                    "drive_speed_mps": round(walk["drive"][0]["speed_mps"], 3),
+                    "spin_rate_rad_s": round(walk["drive"][1]["yaw_rate"], 3),
+                }
+                if walk and "drive" in walk
                 else {}
             ),
         },

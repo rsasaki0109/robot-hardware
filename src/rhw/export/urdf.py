@@ -65,13 +65,15 @@ def to_urdf(res: BuildResult, mesh_prefix: str = "", ros2_control: bool = False)
                 ET.SubElement(g, "box", size=fmt(c.size))
             elif c.kind == "sphere":
                 ET.SubElement(g, "sphere", radius=fmt(c.size[0]))
+            elif c.kind == "cylinder":
+                ET.SubElement(g, "cylinder", radius=fmt(c.size[0]), length=fmt(c.size[1]))
             elif c.kind == "capsule":  # URDF has no capsule: cylinder of full length
                 ET.SubElement(g, "cylinder", radius=fmt(c.size[0]), length=fmt(c.size[1] + 2 * c.size[0]))
             else:
                 raise ValueError(c.kind)
 
     for j in robot.topo_joints():
-        je = ET.SubElement(root, "joint", name=j.name, type="revolute")
+        je = ET.SubElement(root, "joint", name=j.name, type=j.kind)
         ET.SubElement(je, "parent", link=j.parent)
         ET.SubElement(je, "child", link=j.child)
         _origin(je, j.origin)
@@ -83,20 +85,33 @@ def to_urdf(res: BuildResult, mesh_prefix: str = "", ros2_control: bool = False)
             vel = a.get("performance.no_load_speed")
             damping = a.get("sim.damping", 0.0)
             friction = a.get("sim.frictionloss", 0.0)
-        ET.SubElement(
-            je, "limit", lower=fmt(j.lower), upper=fmt(j.upper), effort=fmt(effort), velocity=fmt(vel)
-        )
+        if j.kind == "revolute":
+            ET.SubElement(
+                je, "limit", lower=fmt(j.lower), upper=fmt(j.upper), effort=fmt(effort), velocity=fmt(vel)
+            )
+        else:
+            ET.SubElement(je, "limit", effort=fmt(effort), velocity=fmt(vel))
         ET.SubElement(je, "dynamics", damping=fmt(damping), friction=fmt(friction))
+        if j.mimic:
+            ET.SubElement(je, "mimic", joint=j.mimic[0], multiplier=fmt(j.mimic[1]), offset="0")
 
     if ros2_control:
         rc = ET.SubElement(root, "ros2_control", name=f"{robot.name}_system", type="system")
         hw = ET.SubElement(rc, "hardware")
         ET.SubElement(hw, "plugin").text = "mock_components/GenericSystem"
         for j in robot.topo_joints():
+            if not j.actuator:  # passive (belt-driven) joints are not ros2_control joints
+                continue
             je = ET.SubElement(rc, "joint", name=j.name)
-            ci = ET.SubElement(je, "command_interface", name="position")
-            ET.SubElement(ci, "param", name="min").text = fmt(j.lower)
-            ET.SubElement(ci, "param", name="max").text = fmt(j.upper)
+            if j.wheel:
+                w0 = cat[j.actuator].get("performance.no_load_speed")
+                ci = ET.SubElement(je, "command_interface", name="velocity")
+                ET.SubElement(ci, "param", name="min").text = fmt(-w0)
+                ET.SubElement(ci, "param", name="max").text = fmt(w0)
+            else:
+                ci = ET.SubElement(je, "command_interface", name="position")
+                ET.SubElement(ci, "param", name="min").text = fmt(j.lower)
+                ET.SubElement(ci, "param", name="max").text = fmt(j.upper)
             ET.SubElement(je, "state_interface", name="position")
             ET.SubElement(je, "state_interface", name="velocity")
             servo = ((robot.meta.get("hardware") or {}).get("joints") or {}).get(j.name)

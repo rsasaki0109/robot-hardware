@@ -112,6 +112,11 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
 - `robots/hx1/` is an 18-DoF hexapod: six identical yaw-pitch-knee legs (`rhw.control.leg3.LegYPK`, chosen by
   `meta.legs[<leg>]["type"]`), alternating tripods via each leg's `phase` in `TrotGait`. `meta.sweep_grids` adds
   joint-pair grids to the interference sweep (neighbouring legs' yaws). No calibration pose yet, so no policy or runtime.
+- `robots/c1/` is a tracked crawler: two STS3215 in wheel mode drive printed sprockets; idler and road wheels are
+  passive continuous joints that mimic the sprocket (`Joint.kind`, `Joint.mimic`; MJCF joint equalities, URDF
+  `<mimic>`). The belt is modelled as that coupling plus driven proxy rollers on its sloped runs (`Link.proxy_mass`).
+  Skid steering is `rhw.control.skid`, checked by `sim.drive.*` (`meta.tracked`). Wheel mode is not in the driver,
+  emulator or plugin yet, so no runtime.
 - `robots/q1/` is the first robot. `robot.py` may define `checks(res)` for robot-specific rules.
 - `catalog/` holds purchased parts and materials. `docs/` holds research, architecture, ADRs and the roadmap.
 

@@ -201,6 +201,11 @@ def build_robot(
                     assembly.append(place(place(shape, pp.pose), link_world[link.name]))
             parts_props.append(_purchased_props(pp, item, shape))
         res.visuals[link.name] = visuals
+        if link.proxy_mass > 0:
+            r = 0.005  # m, nominal radius of the proxy's inertia
+            parts_props.append(
+                MassProps(link.proxy_mass, np.zeros(3), np.eye(3) * 0.4 * link.proxy_mass * r * r)
+            )
         res.props[link.name] = MassProps.combine(parts_props)
     res.timings["cad_s"] = time.perf_counter() - t0
     if step and assembly_step and assembly:

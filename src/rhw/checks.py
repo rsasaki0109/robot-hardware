@@ -221,9 +221,8 @@ def check_torque(
     <= continuous torque / margin_required."""
     out = []
     worst_ratio, worst_joint = 0.0, None
-    for j in res.robot.joints:
-        if not j.actuator:
-            continue
+    holding = [j for j in res.robot.joints if j.actuator and not j.wheel]  # a wheel holds no pose
+    for j in holding:
         cont = res.catalog[j.actuator].get("performance.continuous_torque")
         tau = stand["joint_torque_max"].get(j.name, 0.0)
         r = tau / cont
@@ -231,12 +230,17 @@ def check_torque(
             worst_ratio, worst_joint = r, j.name
     margin = 1.0 / worst_ratio if worst_ratio > 0 else float("inf")
     status = "pass" if margin >= margin_required else ("warn" if margin >= 1.0 else "fail")
+    msg = (
+        f"{stand.get('pose', 'standing')}: continuous-torque margin {margin:.1f}x (worst joint {worst_joint})"
+    )
+    if not holding:
+        msg = "no actuated joint holds a pose (wheels only; their load is in act.walk_saturation)"
     out.append(
         CheckResult(
             "act.stand_torque_margin",
             status,
-            f"{stand.get('pose', 'standing')}: continuous-torque margin {margin:.1f}x (worst joint {worst_joint})",
-            value=round(margin, 2),
+            msg,
+            value=round(margin, 2) if holding else None,
             limit=margin_required,
         )
     )
@@ -400,6 +404,53 @@ def check_crawl(crawls: list[dict], min_progress: float = 0.05) -> list[CheckRes
                 limit=min_progress,
             )
         )
+    return out
+
+
+def check_drive(drives: list[dict], robot, min_fraction: float = 0.5) -> list[CheckResult]:
+    """Tracked robots (``meta.tracked``): driving straight must reach ``min_fraction`` of the commanded speed with
+    little drift, turning on the spot ``min_fraction`` of the kinematic yaw rate (tracks slip when they turn),
+    and the robot must drive onto a step of ``meta.tracked.step_height`` and on past its edge."""
+    from .control.skid import spin_rate
+
+    t = robot.meta["tracked"]
+    by = {d["mode"]: d for d in drives}
+    out = []
+    s = by["straight"]
+    drift = abs(np.degrees(s["yaw_rad"]))
+    ok = s["speed_mps"] >= min_fraction * t["speed"] and drift < 5.0
+    out.append(
+        CheckResult(
+            "sim.drive.straight",
+            "pass" if ok else "fail",
+            f"straight: {s['speed_mps']:.3f} m/s of {t['speed']} commanded, heading drift {drift:.1f} deg",
+            value=round(s["speed_mps"], 4),
+            limit=min_fraction * t["speed"],
+        )
+    )
+    w, want = by["spin"], spin_rate(robot)
+    out.append(
+        CheckResult(
+            "sim.drive.spin",
+            "pass" if w["yaw_rate"] >= min_fraction * want else "fail",
+            f"turn on the spot: {w['yaw_rate']:.2f} rad/s (tracks at the test speed: {want:.2f} rad/s without slip), "
+            f"centre moved {np.hypot(w['forward_m'], w['lateral_m']) * 100:.1f} cm",
+            value=round(w["yaw_rate"], 4),
+            limit=round(min_fraction * want, 4),
+        )
+    )
+    st, h = by["step"], t["step_height"]
+    ok = st["rise_m"] >= 0.8 * h and st["forward_m"] >= t["front_x"] + 0.15
+    out.append(
+        CheckResult(
+            "sim.drive.step",
+            "pass" if ok else "fail",
+            f"step {h * 1000:.0f} mm: body rose {st['rise_m'] * 1000:.0f} mm, drove {st['forward_m']:.2f} m "
+            f"(max pitch/roll {st['max_tilt_deg']:.0f} deg)",
+            value=round(st["rise_m"], 4),
+            limit=round(0.8 * h, 4),
+        )
+    )
     return out
 
 

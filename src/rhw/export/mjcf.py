@@ -51,6 +51,12 @@ def to_mjcf(res: BuildResult, meshdir: str = "meshes", timestep: float = 0.002) 
         )
         tau = a.get("performance.stall_torque")
         ET.SubElement(d, "position", kp=fmt(a.get("sim.kp")), forcerange=fmt([-tau, tau]))
+        if any(j.wheel and j.actuator == act_id for j in robot.joints):
+            # wheel mode: a velocity loop whose torque falls to zero at the no-load speed (DC motor line). Its own
+            # class: <position> and <velocity> set the same actuator defaults, so one class cannot hold both
+            w0 = a.get("performance.no_load_speed")
+            dw = ET.SubElement(d, "default", {"class": f"{act_id}_wheel"})
+            ET.SubElement(dw, "velocity", kv=fmt(tau / w0), forcerange=fmt([-tau, tau]))
 
     asset = ET.SubElement(m, "asset")
     meshes = sorted({v.mesh for vl in res.visuals.values() for v in vl})
@@ -72,9 +78,14 @@ def to_mjcf(res: BuildResult, meshdir: str = "meshes", timestep: float = 0.002) 
             if not fixed:
                 ET.SubElement(b, "freejoint", name="root")
         else:
-            ET.SubElement(
-                b, "joint", name=joint.name, axis=fmt(joint.axis), range=fmt([joint.lower, joint.upper])
-            )
+            ja = {"name": joint.name, "axis": fmt(joint.axis)}
+            if joint.kind == "revolute":
+                ja["range"] = fmt([joint.lower, joint.upper])
+            else:
+                ja["limited"] = "false"
+            if joint.actuator is None:  # passive wheel or roller: light bearing friction, no servo class
+                ja.update(damping="0.001", armature="0.0001", frictionloss="0.0")
+            ET.SubElement(b, "joint", ja)
         mp = res.props[link_name]
         I = mp.inertia
         ET.SubElement(
@@ -99,6 +110,8 @@ def to_mjcf(res: BuildResult, meshdir: str = "meshes", timestep: float = 0.002) 
                 attrs.update(type="sphere", size=fmt(c.size[0]))
             elif c.kind == "capsule":
                 attrs.update(type="capsule", size=fmt([c.size[0], c.size[1] / 2]))
+            elif c.kind == "cylinder":  # (radius, length) along local z
+                attrs.update(type="cylinder", size=fmt([c.size[0], c.size[1] / 2]))
             if c.friction is not None:
                 attrs["friction"] = fmt([c.friction, 0.02, 0.001])
             ET.SubElement(b, "geom", attrs)
@@ -117,9 +130,33 @@ def to_mjcf(res: BuildResult, meshdir: str = "meshes", timestep: float = 0.002) 
     root_pose = Pose(base_pos) if fixed else Pose(np.array([0, 0, z0 + 0.002]))
     add_body(world, robot.root, root_pose)
 
+    excl = robot.meta.get("contact_exclude") or []
+    if excl:  # link pairs that never collide with each other (e.g. neighbouring wheels inside one belt)
+        ce = ET.SubElement(m, "contact")
+        for a, b in excl:
+            ET.SubElement(ce, "exclude", body1=a, body2=b)
+    mimics = [j for j in robot.topo_joints() if j.mimic]
+    if mimics:  # belts: followers turn with their leader (MuJoCo joint equality)
+        eq = ET.SubElement(m, "equality")
+        for j in mimics:
+            ET.SubElement(
+                eq, "joint", joint1=j.name, joint2=j.mimic[0], polycoef=fmt([0, j.mimic[1], 0, 0, 0])
+            )
     actuator = ET.SubElement(m, "actuator")
     for j in robot.topo_joints():
-        if j.actuator:
+        if j.wheel:
+            w0 = cat[j.actuator].get("performance.no_load_speed")
+            ET.SubElement(
+                actuator,
+                "velocity",
+                {
+                    "class": f"{j.actuator}_wheel",
+                    "name": j.name,
+                    "joint": j.name,
+                    "ctrlrange": fmt([-w0, w0]),
+                },
+            )
+        elif j.actuator:
             ET.SubElement(
                 actuator,
                 "position",
@@ -142,7 +179,7 @@ def to_mjcf(res: BuildResult, meshdir: str = "meshes", timestep: float = 0.002) 
         else:
             z = standing_height(robot, pname) + 0.002 if pname == "stand" else z0 + 0.05
             qpos = [0, 0, z, 1, 0, 0, 0] + qj
-        ctrl = [q.get(j.name, 0.0) for j in joints if j.actuator]
+        ctrl = [0.0 if j.wheel else q.get(j.name, 0.0) for j in joints if j.actuator]  # wheels at rest
         ET.SubElement(kf, "key", name=pname, qpos=fmt(qpos), ctrl=fmt(ctrl))
 
     ET.indent(m, space="  ")

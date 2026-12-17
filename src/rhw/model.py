@@ -62,6 +62,9 @@ class Link:
     purchased: list[PurchasedPart] = field(default_factory=list)
     collisions: list[Collision] = field(default_factory=list)
     sites: dict[str, np.ndarray] = field(default_factory=dict)
+    # a modelling proxy with no parts (e.g. a roller standing for a belt's contact): this nominal mass (kg) as a
+    # small sphere at the origin keeps the simulated body valid; it is not in the BOM
+    proxy_mass: float = 0.0
 
 
 @dataclass
@@ -74,6 +77,16 @@ class Joint:
     lower: float
     upper: float
     actuator: str | None = None  # catalog id of the actuator driving this joint
+    # "revolute" (position-controlled, lower/upper are the angle limits) or "continuous": a wheel. An actuated
+    # continuous joint is velocity-controlled (servo wheel mode, up to the catalog no_load_speed); its
+    # lower/upper are unused (keep -pi, pi)
+    kind: str = "revolute"
+    mimic: tuple[str, float] | None = None  # (leader joint, multiplier): q = multiplier * q_leader (a belt)
+
+    @property
+    def wheel(self) -> bool:
+        """A velocity-controlled continuous joint (servo wheel mode)."""
+        return self.kind == "continuous" and self.actuator is not None
 
 
 @dataclass
@@ -172,13 +185,17 @@ class Robot:
             child_of[j.child] = j.name
             if not j.lower < j.upper:
                 raise ValueError(f"joint {j.name}: lower >= upper")
+            if j.kind not in ("revolute", "continuous"):
+                raise ValueError(f"joint {j.name}: unknown kind {j.kind!r}")
+            if j.mimic and (j.actuator or j.mimic[0] not in {k.name for k in self.joints}):
+                raise ValueError(f"joint {j.name}: a mimic joint is passive and follows an existing joint")
         unreachable = set(names) - {self.root} - set(child_of)
         if unreachable:
             raise ValueError(f"links not connected to the tree: {sorted(unreachable)}")
         for pose_name, pose in self.poses.items():
             for jn, q in pose.items():
                 j = self.joint(jn)
-                if not (j.lower <= q <= j.upper):
+                if j.kind == "revolute" and not (j.lower <= q <= j.upper):
                     raise ValueError(f"pose {pose_name}: {jn}={q:.3f} outside [{j.lower:.3f},{j.upper:.3f}]")
         for fx in self.fixtures:
             if fx.pose not in self.poses:

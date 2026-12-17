@@ -99,7 +99,15 @@ def cmd_site(a) -> int:
             meta = json.loads((d / "robot.json").read_text())
             robots.append({"name": d.name, "label": meta.get("label", d.name), "kind": meta.get("kind", "")})
     # walking robots first, a design before its variants, the test stand last
-    order = {"quadruped": 0, "humanoid": 1, "hexapod": 2, "snake": 3, "robot": 4, "test stand": 5}
+    order = {
+        "quadruped": 0,
+        "humanoid": 1,
+        "hexapod": 2,
+        "snake": 3,
+        "crawler": 4,
+        "robot": 5,
+        "test stand": 6,
+    }
     robots.sort(key=lambda r: (order.get(r["kind"], 3), "_" in r["name"], r["name"]))
     (site / "robots" / "index.json").write_text(json.dumps(robots, ensure_ascii=False))
     print(f"site with {[r['name'] for r in robots]} -> {site}")

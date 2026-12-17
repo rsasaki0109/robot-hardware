@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+# C1 design parameters (millimetres / radians). Edit here, then `rhw build c1`.
+name: c1
+title: "C1: tracked crawler (two servos in wheel mode, printed TPU tracks)"
+status: UNVERIFIED  # no physical prototype has been built from this revision yet
+actuator: feetech_sts3215_12v
+material: pla
+track_material: tpu95a
+clearance: 0.3
+mount_screw_clearance: 2.4
+chassis:
+  length: 190.0
+  width: 100.0          # outer, between the side walls
+  height: 55.0
+  wall: 2.4
+  floor: 2.4
+  lid: 2.4
+track:
+  belt: 4.0             # printed TPU belt thickness (the wheels' contact radius is wheel radius + belt)
+  wheel_width: 18.0
+  frame: 3.0            # track frame plate on each side wall, carries the idler and road-wheel axles
+  ground_clearance: 20.0  # chassis underside above the floor
+  sprocket: {x: -75.0, radius: 30.0, lift: 6.0}   # driven, on the servo horn; lift = belt above the floor
+  idler: {x: 80.0, radius: 24.0, lift: 20.0}      # front, raised so the track meets an obstacle first
+  road: {x: [-30.0, 8.0, 46.0], radius: 16.0}     # on the floor
+  wheel_gap: 2.0        # minimum gap between neighbouring wheels in the track plane
+  friction: 0.9         # TPU belt on a hard floor (ASSUMPTION, as the feet of Q1)
+  proxy_roller_radius: 6.0    # model only: rollers standing for the belt's sloped runs (contact proxies)
+  proxy_roller_mass: 0.0005   # kg each, nominal (keeps the simulated bodies valid; not a part)
+drive_test:
+  speed: 0.1            # m/s commanded in the straight-line check
+  step_height: 15.0     # mm, the step the climb check drives over (see README: belt runs are not modelled)
+printer:
+  bed: [220.0, 220.0, 220.0]
+  min_wall: 1.2
