@@ -73,7 +73,8 @@ export class WebSim {
     this.cfg = cfg;
     const m = model;
     this.act = cfg.joints.map((n) => m.actuator(n).id);
-    this.qadr = cfg.joints.map((n) => m.jnt_qposadr[m.jnt(n).id]);
+    // underwater robots command thrusters (actuators without a joint)
+    this.qadr = cfg.swim ? cfg.joints.map(() => -1) : cfg.joints.map((n) => m.jnt_qposadr[m.jnt(n).id]);
     this.lo = this.act.map((i) => m.actuator_ctrlrange[2 * i]);
     this.hi = this.act.map((i) => m.actuator_ctrlrange[2 * i + 1]);
     // the runtime writes the hardware.yaml torque-limit register; LocomotionEnv trains with it
@@ -134,6 +135,13 @@ export class WebSim {
     for (let i = 0; i < settle; i++) mj.mj_step(m, d);
     this.k = 0;
     this.t = 0;
+    if (cfg.swim) {
+      // rhw.control.swim.command: the depth target is relative to where the settle leaves the vehicle
+      const [surge, yawRate, dz] = cfg.swim.commands[iv];
+      this.swimCmd = { surge, yaw_rate: yawRate, z: d.qpos[2] + dz };
+      this.iz = 0;
+      this.ir = 0;
+    }
     this.lastTarget = this.act.map((i) => d.ctrl[i]);
     this.lastAction = new Array(cfg.joints.length).fill(0);
     this.qPrev = null;
@@ -170,9 +178,42 @@ export class WebSim {
     return o;
   }
 
+  // rhw.control.swim.SwimController.step with ideal sensors (rhw.control.swim.observe)
+  swimForces() {
+    const { d, cfg } = this;
+    const s = cfg.swim, g = s.gains, dt = cfg.control_dt, c = this.swimCmd;
+    const R = this.R();
+    const roll = Math.atan2(R[7], R[8]);
+    const fx = c.surge * s.surge_max * (c.surge >= 0 ? s.fx_max[1] : s.fx_max[0]);
+    const ez = c.z - d.qpos[2];
+    const izmax = (g.imax * 30.0) / g.iz;
+    this.iz = clip(this.iz + ez * dt, -izmax, izmax);
+    const fz = g.kz * ez - g.dz * d.qvel[2] + g.iz * this.iz - s.net_buoyancy;
+    const er = c.yaw_rate - d.qvel[5];
+    const irmax = (g.imax * 3.0) / g.ir;
+    this.ir = clip(this.ir + er * dt, -irmax, irmax);
+    const mz = g.kr * er + g.ir * this.ir;
+    const mx = -g.kroll * roll - g.droll * d.qvel[3];
+    const w = [fx, fz, mx, mz];
+    return s.P.map((row, i) => {
+      let f = row.reduce((acc, p, k) => acc + p * w[k], 0);
+      f = clip(f, s.lo[i], s.hi[i]);
+      return clip(f, this.lastTarget[i] - cfg.max_goal_step, this.lastTarget[i] + cfg.max_goal_step);
+    });
+  }
+
   step() {
     const { mj, m, d, cfg } = this;
     const n = cfg.joints.length;
+    if (cfg.swim) {
+      const f = this.swimForces();
+      f.forEach((v, i) => { this.lastTarget[i] = v; d.ctrl[this.act[i]] = v; });
+      for (let s = 0; s < this.substeps; s++) mj.mj_step(m, d);
+      this.k += 1;
+      this.t += cfg.control_dt;
+      this.fallen = this.fallen || this.tiltDeg() > cfg.fall_tilt_deg;
+      return;
+    }
     const kk = this.k % this.table[this.iv].length;
     let base = this.table[this.iv][kk];
     if (cfg.ramp_s > 0) {

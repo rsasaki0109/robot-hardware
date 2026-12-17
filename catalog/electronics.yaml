@@ -87,6 +87,34 @@ power_switch_xt30:
   verified: false
   electrical: {rating: 20.0}
 
+blade_fuse_40a:
+  category: power
+  name: Inline ATO blade fuse holder + 40 A fuse (>= 12 AWG wiring)
+  mass: 0.015
+  price: {usd: 6.0, as_of: "2026-12"}
+  sources: ["generic automotive"]
+  verified: false
+  electrical: {rating: 40.0}
+
+loop_key_xt90:
+  category: power
+  name: XT90 anti-spark loop key used as a removable kill switch (>= 40 A DC)
+  mass: 0.012
+  price: {usd: 5.0, as_of: "2026-12"}
+  sources: ["generic RC hobby suppliers"]
+  verified: false
+  electrical: {rating: 40.0}
+
+pca9685_pwm:
+  category: electronics
+  name: PCA9685 16-channel 12-bit PWM driver, I2C (Adafruit 815 or equivalent), ESC signals
+  mass: 0.006                   # ESTIMATE: not listed
+  dims: [62.5, 25.4, 3.0]
+  price: {usd: 14.95, as_of: "2026-12"}
+  sources: ["https://www.adafruit.com/product/815"]
+  verified: false
+  electrical: {voltage_in_max: 5.5, current_typical: 0.01, current_max: 0.01}
+
 psu_12v_5a:
   category: power
   name: Bench power supply 12 V 5 A (current-limited lab PSU preferred) with DC barrel / XT30 lead

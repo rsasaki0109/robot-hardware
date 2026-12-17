@@ -273,7 +273,7 @@ def check_power(res: BuildResult) -> list[CheckResult]:
     bat = cat[e.get("battery") or e["supply"]]  # battery, or a bench supply (rails then use source: battery)
     vmax = bat.get("electrical.voltage_max")
     ah, c = bat.get("electrical.capacity_ah"), bat.get("electrical.c_rating")
-    i_bat_max = ah * c if ah else bat.get("electrical.current_max")
+    i_bat_max = ah * c if ah and c else bat.get("electrical.current_max")
     rail_currents: dict[str, tuple[float, float]] = {}
     # downstream (regulated) rails first, so their load can be reflected onto the battery rail
     order = sorted(e["rails"].items(), key=lambda kv: kv[1]["source"] == "battery")
@@ -308,6 +308,42 @@ def check_power(res: BuildResult) -> list[CheckResult]:
                 t, pk = rail_currents[fed[0]]
                 i_total += qty * t * vout / (vin * eff)
                 i_peak += qty * pk * vout / (vin * eff)
+            elif it.category == "thruster":
+                # current at the thrust the runtime may command (hardware.yaml safety.thrust_limit times full
+                # throttle, the larger of forward and reverse) as the peak; ``duty`` of that thrust as typical
+                from .hydro import current_at, max_thrust
+
+                lim = float(res.robot.meta.get("hardware", {}).get("safety", {}).get("thrust_limit", 1.0))
+                fwd, rev = max_thrust(it)
+                pk = max(current_at(it, lim * fwd), current_at(it, -lim * rev))
+                duty = load.get("duty", 0.3)
+                typ = max(current_at(it, duty * lim * fwd), current_at(it, -duty * lim * rev))
+                i_total += qty * typ
+                i_peak += qty * pk
+                esc = load.get("esc")
+                if esc:
+                    e_it = cat[esc]
+                    evl = e_it.get("electrical.voltage_in_max")
+                    out.append(
+                        CheckResult(
+                            f"elec.{rail_name}.{esc}.voltage",
+                            "pass" if evl >= v_rail_max else "fail",
+                            f"rail max {v_rail_max} V vs ESC {esc} max {evl} V (catalog value, unverified)",
+                            value=v_rail_max,
+                            limit=evl,
+                        )
+                    )
+                    full = it.get("electrical.current_max")
+                    e_cont = e_it.get("electrical.current_max_continuous")
+                    out.append(
+                        CheckResult(
+                            f"elec.{rail_name}.{esc}.current",
+                            "pass" if full <= e_cont else "fail",
+                            f"thruster full throttle {full} A vs ESC continuous {e_cont} A (catalog values)",
+                            value=full,
+                            limit=e_cont,
+                        )
+                    )
             elif it.category == "actuator":
                 stall = it.get("electrical.stall_current")
                 i_total += qty * stall * load.get("duty", 0.3)
@@ -319,19 +355,23 @@ def check_power(res: BuildResult) -> list[CheckResult]:
         rail_currents[rail_name] = (i_total, i_peak)
         if rail["source"] == "battery":
             fuse = min((cat[p].get("electrical.rating") for p in rail.get("protection", [])), default=None)
-            status = "pass" if i_total <= min(i_bat_max, fuse or i_bat_max) else "fail"
+            # thrusters: every one at the commanded thrust limit is ordinary use (full stick), so the peak must hold
+            thr = any(cat[ld["item"]].category == "thruster" for ld in rail["loads"])
+            i_need = i_peak if thr else i_total
+            status = "pass" if i_need <= min(i_bat_max, fuse or i_bat_max) else "fail"
             out.append(
                 CheckResult(
                     f"elec.{rail_name}.current",
                     status,
-                    f"typical {i_total:.1f} A, all-stall peak {i_peak:.1f} A; battery {i_bat_max:.0f} A, "
+                    f"typical {i_total:.1f} A, {'all thrusters at the limit' if thr else 'all-stall'} peak "
+                    f"{i_peak:.1f} A; battery {i_bat_max:.0f} A, "
                     f"fuse {fuse} A",
                     value=round(i_total, 2),
                     limit=fuse,
                     details={"peak_all_stall_A": round(i_peak, 1)},
                 )
             )
-            if fuse and i_peak > fuse:
+            if fuse and i_peak > fuse and not thr:
                 out.append(
                     CheckResult(
                         f"elec.{rail_name}.stall_vs_fuse",
@@ -404,6 +444,233 @@ def check_crawl(crawls: list[dict], min_progress: float = 0.05) -> list[CheckRes
                 limit=min_progress,
             )
         )
+    return out
+
+
+# --------------------------------------------------------------------------------- underwater
+def _overlap_mm3(a, b) -> float:
+    if not _bbox_overlap(a.bounding_box(), b.bounding_box()):
+        return 0.0
+    inter = a & b
+    return float(inter.volume) if inter is not None else 0.0
+
+
+def check_parts_overlap(res: BuildResult, min_volume_mm3: float = 5.0) -> list[CheckResult]:
+    """Rigid robots (no joints to sweep): every pair of parts of the root link, printed and purchased (catalog
+    visuals), must not overlap. Mating faces (zero-volume contact) pass."""
+    shapes = _link_shapes(res)[res.robot.root]
+    hits = {}
+    for (na, sa), (nb, sb) in itertools.combinations(shapes, 2):
+        v = _overlap_mm3(sa, sb)
+        if v > min_volume_mm3:
+            hits[f"{na}|{nb}"] = round(v, 1)
+    return [
+        CheckResult(
+            "geom.parts",
+            "fail" if hits else "pass",
+            f"{len(hits)} overlapping part pairs among {len(shapes)} parts",
+            value=len(hits),
+            limit=0,
+            details=hits,
+        )
+    ]
+
+
+def check_thruster_flow(res: BuildResult, min_volume_mm3: float = 1.0) -> list[CheckResult]:
+    """Each thruster's propeller disc, swept one thruster length beyond both ends (inflow and jet), must be
+    clear of every other part (frame, hull, other thrusters)."""
+    from build123d import Cylinder
+
+    robot, cat = res.robot, res.catalog
+    shapes = _link_shapes(res)
+    out = []
+    for t in robot.thrusters:
+        g = cat[t.item].get("geometry")
+        col = place(Cylinder(g["propeller_diameter"] / 2, 3 * g["length"]), t.pose)
+        hits = {}
+        for n, s in shapes[t.link]:
+            if n == t.name:
+                continue
+            v = _overlap_mm3(col, s)
+            if v > min_volume_mm3:
+                hits[n] = round(v, 1)
+        out.append(
+            CheckResult(
+                f"thruster.flow.{t.name}",
+                "fail" if hits else "pass",
+                f"{t.name}: propeller column ({g['propeller_diameter']:.0f} mm, 3 thruster lengths) "
+                + ("blocked by " + ", ".join(hits) if hits else "clear"),
+                value=len(hits),
+                limit=0,
+                details=hits,
+            )
+        )
+    return out
+
+
+def check_hydrostatics(res: BuildResult) -> list[CheckResult]:
+    """Underwater robots (``meta.underwater``): trimmed slightly positive (it surfaces if power fails), the centre
+    of buoyancy above the centre of gravity (self-righting), level at rest, small pitch from the commanded
+    thrust, and the depth the parts allow. Displacement and masses are catalog and CAD values (UNVERIFIED): a real
+    vehicle is trimmed in water with the ballast and floats."""
+    from .control.swim import make_controller
+    from .hydro import hydrostatics
+
+    hs = hydrostatics(res)
+    out = []
+    w, net, bg = hs["weight_n"], hs["net_buoyancy_n"], hs["bg_m"]
+    f = net / w
+    status = "fail" if (f < 0 or f > 0.10) else ("warn" if not 0.005 <= f <= 0.05 else "pass")
+    out.append(
+        CheckResult(
+            "hydro.trim",
+            status,
+            f"net buoyancy {net:+.2f} N ({100 * f:+.1f} % of the weight {w:.1f} N; want +0.5..+5 %): "
+            f"displacement {hs['volume_m3'] * 1e3:.2f} L, mass {hs['mass_kg']:.3f} kg",
+            value=round(f, 4),
+            limit=[0.005, 0.05],
+            details={"parts_displacement_L": {n: round(v * 1e3, 4) for n, v, _ in hs["parts"]}},
+        )
+    )
+    out.append(
+        CheckResult(
+            "hydro.stability",
+            "pass" if bg >= 0.010 else ("warn" if bg > 0 else "fail"),
+            f"centre of buoyancy {bg * 1000:.1f} mm above the centre of gravity (want >= 10 mm); righting moment "
+            f"{w * bg:.2f} N m/rad",
+            value=round(bg, 5),
+            limit=0.010,
+        )
+    )
+    dx, dy = hs["cob"][0] - hs["cog"][0], hs["cob"][1] - hs["cog"][1]
+    pitch = float(np.degrees(np.arctan2(dx, max(bg, 1e-9))))
+    roll = float(np.degrees(np.arctan2(dy, max(bg, 1e-9))))
+    worst = max(abs(pitch), abs(roll))
+    out.append(
+        CheckResult(
+            "hydro.trim_angle",
+            "pass" if worst <= 5.0 else "fail",
+            f"at rest: pitch {pitch:+.1f} deg, roll {roll:+.1f} deg (want <= 5)",
+            value=round(worst, 2),
+            limit=5.0,
+        )
+    )
+    # static pitch/roll from the largest commanded wrench on each axis, against the righting moment
+    ctl = make_controller(res)
+    tilt = {}
+    cog = hs["cog"]
+    fz_max = float(np.sum(ctl.hi[ctl.P[:, 1] > 1e-9]))  # every vertical thruster at its limit
+    for axis, wrench in (
+        ("surge", np.array([ctl.surge_max * ctl.fx_max[1], 0, 0, 0])),
+        ("heave", np.array([0, fz_max, 0, 0])),
+    ):
+        fth = np.clip(ctl.P @ wrench, ctl.lo, ctl.hi)
+        m = np.zeros(3)
+        for t, fi in zip(res.robot.thrusters, fth, strict=True):
+            m += np.cross(np.asarray(t.pose.xyz) - cog, t.pose.R[:, 2] * fi)
+        tilt[axis] = float(np.degrees(np.arcsin(min(1.0, np.hypot(m[0], m[1]) / max(w * bg, 1e-9)))))
+    worst = max(tilt.values())
+    out.append(
+        CheckResult(
+            "hydro.thrust_tilt",
+            "pass" if worst <= 10.0 else "fail",
+            f"static tilt from thrust: surge {tilt['surge']:.1f} deg, full heave {tilt['heave']:.1f} deg (want <= 10)",
+            value=round(worst, 2),
+            limit=10.0,
+        )
+    )
+    depths = {}
+    for _, pp in res.purchased:
+        it = res.catalog[pp.item]
+        dmax = it.get("geometry.depth_rating_m") or it.get("performance.max_depth_m")
+        if dmax:
+            depths[pp.item] = float(dmax)
+    if depths:
+        lim = min(depths, key=depths.get)
+        out.append(
+            CheckResult(
+                "hydro.depth",
+                "pass",
+                f"deepest dive the parts allow: {depths[lim]:.0f} m ({lim}; published ratings, UNVERIFIED: "
+                "the assembled hull must be vacuum-tested before every dive)",
+                value=depths[lim],
+                details=depths,
+            )
+        )
+    return out
+
+
+def check_swim(swims: list[dict], robot) -> list[CheckResult]:
+    """Underwater robots: the MuJoCo swim runs (``rhw.control.swim.swim_test``)."""
+    s = robot.meta["swim"]
+    by = {d["mode"]: d for d in swims}
+    out = []
+    for mode, sign in (("forward", 1), ("back", -1)):
+        r = by[mode]
+        want = s["speed"] * (1.0 if sign > 0 else 0.7)
+        drift = abs(np.degrees(r["yaw_rad"]))
+        ok = (
+            sign * r["speed_mps"] >= want and drift < 10 and r["max_tilt_deg"] <= 15 and r["z_dev_max"] <= 0.1
+        )
+        out.append(
+            CheckResult(
+                f"sim.swim.{mode}",
+                "pass" if ok else "fail",
+                f"{mode}: {r['speed_mps']:+.2f} m/s (want {sign * want:+.2f}), heading drift {drift:.1f} deg, "
+                f"max tilt {r['max_tilt_deg']:.1f} deg (<= 15), depth held to {r['z_dev_max'] * 100:.1f} cm (<= 10)",
+                value=round(r["speed_mps"], 4),
+                limit=round(sign * want, 4),
+            )
+        )
+    r = by["turn"]
+    want = r["command"]["yaw_rate"]
+    ok = r["yaw_rate"] >= 0.8 * want and r["z_dev_max"] <= 0.1
+    out.append(
+        CheckResult(
+            "sim.swim.turn",
+            "pass" if ok else "fail",
+            f"turn: {r['yaw_rate']:.2f} rad/s of {want:.2f} commanded, depth held to {r['z_dev_max'] * 100:.1f} cm",
+            value=round(r["yaw_rate"], 4),
+            limit=round(0.8 * want, 4),
+        )
+    )
+    for mode in ("up", "down"):
+        r = by[mode]
+        ok = abs(r["z_error"]) <= 0.03 and r["max_tilt_deg"] <= 15
+        out.append(
+            CheckResult(
+                f"sim.swim.{mode}",
+                "pass" if ok else "fail",
+                f"{mode} {s['depth_step']} m: final error {r['z_error'] * 100:+.1f} cm (<= 3) after "
+                f"{r['duration']:.0f} s, max tilt {r['max_tilt_deg']:.1f} deg",
+                value=round(r["z_error"], 4),
+                limit=0.03,
+            )
+        )
+    r = by["hold"]
+    ok = r["z_dev_max"] <= 0.03 and r["max_tilt_deg"] <= 5
+    out.append(
+        CheckResult(
+            "sim.swim.hold",
+            "pass" if ok else "fail",
+            f"hover {r['duration']:.0f} s: depth within {r['z_dev_max'] * 100:.1f} cm (<= 3), max tilt "
+            f"{r['max_tilt_deg']:.1f} deg (<= 5), drifted {abs(r['forward_m']) * 100:.0f} cm",
+            value=round(r["z_dev_max"], 4),
+            limit=0.03,
+        )
+    )
+    r = by["righting"]
+    ok = r["tilt_final_deg"] <= 10
+    out.append(
+        CheckResult(
+            "sim.swim.righting",
+            "pass" if ok else "fail",
+            f"released on its side with the thrusters off: {r['tilt_final_deg']:.1f} deg after {r['duration']:.0f} s "
+            "(<= 10; hydrostatics alone)",
+            value=round(r["tilt_final_deg"], 2),
+            limit=10.0,
+        )
+    )
     return out
 
 

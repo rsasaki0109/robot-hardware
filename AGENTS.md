@@ -121,6 +121,11 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
   parameter keys) and adds a neck and a tail of S1 modules on printed mounts on the lid (`meta.dragon`). Q1's
   rules run as `d1.legs.*`. It trots like Q1 with the neck and tail held, up to `meta.walk_max_vx` (the viewer's
   speeds stop there). No calibration pose, so no policy or runtime.
+- `robots/u1/` is an underwater ROV: one rigid body (no joints) with four thrusters (`model.Thruster`, `Robot.thrusters`).
+  `rhw.hydro` sums displacement (sealed hull from `meta.underwater.hull`, printed plastic, parts' published
+  `mass_in_water`); MJCF adds MuJoCo's ellipsoid fluid drag and a buoyancy actuator. Checks `hydro.*`, `geom.parts`,
+  `thruster.flow.*`, `sim.swim.*` (`rhw.control.swim`, ported in `viewer/sim.js`). Surge is capped by `swim.surge_max`
+  (pitch is passive). Watertightness cannot be simulated. No tether, PWM driver or runtime yet.
 - `robots/q1/` is the first robot. `robot.py` may define `checks(res)` for robot-specific rules.
 - `catalog/` holds purchased parts and materials. `docs/` holds research, architecture, ADRs and the roadmap.
 

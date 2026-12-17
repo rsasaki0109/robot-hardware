@@ -46,8 +46,11 @@ def run(
 
     (out / f"{robot.name}.urdf").write_text(to_urdf(res, mesh_prefix=""))
     (out / f"{robot.name}.xml").write_text(to_mjcf(res))
-    (out / "scene.xml").write_text(scene_xml(f"{robot.name}.xml", robot.name))
-    (out / "scene_rough.xml").write_text(scene_xml(f"{robot.name}.xml", robot.name, rough=True))
+    surface = robot.meta["underwater"]["surface_z"] if robot.meta.get("underwater") else None
+    (out / "scene.xml").write_text(scene_xml(f"{robot.name}.xml", robot.name, water_surface=surface))
+    (out / "scene_rough.xml").write_text(
+        scene_xml(f"{robot.name}.xml", robot.name, rough=True, water_surface=surface)
+    )
     (out / "isaaclab_cfg.py").write_text(isaaclab_cfg(res))
     if ros2:
         write_ros2_package(res, out / "ros2")
@@ -56,7 +59,7 @@ def run(
     (out / "bom.csv").write_text(bom_csv(bom))
     (out / "bom.md").write_text(bom_markdown(bom))
     (out / "robot.json").write_text(json.dumps(viewer_json(res), indent=1))
-    websim_json(robot, out)
+    websim_json(robot, out, res)
     if robot.electrical:
         (out / "electrical.mmd").write_text(mermaid(robot.electrical, cat))
     write_assembly(res, out, drawings=step)
@@ -67,9 +70,16 @@ def run(
     results += C.check_power(res)
     results += C.check_actuator_models(res)
     results += C.check_policies(res)
+    underwater = bool(robot.meta.get("underwater"))
+    if underwater:
+        results += C.check_hydrostatics(res)
     if interference:
-        results += C.check_interference(res)
-        results += C.check_fixtures(res)
+        if underwater:  # a rigid vehicle: no joints to sweep; parts against parts and the thrusters' flow
+            results += C.check_parts_overlap(res)
+            results += C.check_thruster_flow(res)
+        else:
+            results += C.check_interference(res)
+            results += C.check_fixtures(res)
     custom = getattr(robot_module(robot.meta["design"]), "checks", None)
     if custom:
         results += custom(res)
@@ -78,7 +88,13 @@ def run(
         from .sim import hold_test, load_scene, stand_test, walk_test
 
         model = load_scene(out)
-        if robot.meta.get("fixed_base"):
+        if underwater:
+            from .control.swim import MODES, swim_test
+
+            swims = [swim_test(out / "scene.xml", res, mode) for mode in MODES]
+            results += C.check_swim(swims, robot)
+            walk = {"swim": swims}
+        elif robot.meta.get("fixed_base"):
             if "hold" in robot.poses:
                 stand = hold_test(model, robot, "hold")
                 results += C.check_hold(stand)
@@ -131,6 +147,14 @@ def run(
             **(
                 {"crawl_speed_mps": {c["mode"]: round(c["speed_mps"], 3) for c in walk["crawl"]}}
                 if walk and "crawl" in walk
+                else {}
+            ),
+            **(
+                {
+                    "swim_speed_mps": round(walk["swim"][0]["speed_mps"], 3),
+                    "turn_rate_rad_s": round(walk["swim"][2]["yaw_rate"], 3),
+                }
+                if walk and "swim" in walk
                 else {}
             ),
             **(

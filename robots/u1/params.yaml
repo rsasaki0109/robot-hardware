@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+# U1 design parameters (millimetres). Edit here, then `rhw build u1`.
+name: u1
+title: "U1: small underwater ROV (4 thrusters, 4-inch acrylic hull)"
+status: UNVERIFIED  # nothing has been built or put in water; watertightness cannot be checked in simulation
+material: petg            # frame: PETG absorbs less water than PLA (ASSUMPTION for long dives: not measured)
+clearance: 0.5
+thruster: t200_thruster
+hull:
+  tube: wte4_tube_acrylic_400
+  flange: wte4_flange
+  front: wte4_dome
+  rear: wte4_end_cap_10xm10
+  penetrators: 4          # one per thruster cable (no tether yet, see README)
+  vent: 1
+frame:
+  cradle_x: [91.0, -91.0]       # yz plates around the hull
+  cradle_thickness: 8.0
+  side_y: 75.0                  # inner face of the side plates
+  side_thickness: 6.0
+  x: [-112.0, 106.0]            # side plate and skid length (fits a 220 mm bed)
+  z: [-95.0, 108.0]             # side plate height
+  skid_thickness: 5.0
+  window_margin: 14.0           # solid border kept around the side plate windows
+  pad: 4.0                      # thruster mount pad: plate 6 + pad 4 + 6 thread = M3x16 (stainless A4)
+  pad_size: 34.0
+thrusters:
+  horizontal: {x: -95.0, z: -8.0}     # H_L / H_R, axis x, the pair steers by differential thrust
+  vertical: {x: 3.0, z: 90.0}         # V_L / V_R, axis z, above the horizontals' flow
+  duct_radius: 50.0       # ASSUMPTION: the side mount face sits at the duct's outer radius
+inside:
+  battery_x: 100.0      # battery centre along the hull (sets the centre of gravity)
+  tray_x: [-176.0, -20.0]
+ballast:
+  item: ballast_200g
+  # on the skid, a 3 x 3 grid of 50 x 25 mm slots (x -55/0/55, y -28/0/28); count and places trim the vehicle
+  xy: [[-55.0, 0.0], [0.0, 28.0], [0.0, 0.0], [0.0, -28.0], [55.0, 28.0], [55.0, 0.0], [55.0, -28.0]]
+float:
+  item: float_r3318_small
+  count: 2
+  x: [-43.5, 43.5]        # long side across; held on top of the hull by two straps around the tube (not designed, see README)
+water:
+  surface_z: 1.2          # m above the pool floor (the scene's ground)
+  start_z: 0.6            # m, where the simulation starts
+  density: 1000.0         # fresh water (the catalog's "weight in water" figures)
+swim:
+  # fraction of the allowed surge thrust a full forward/back command uses. Pitch is not actuated: faster, the
+  # hull's pitching moment beats the righting moment (sim: 0.30 pitches 13 deg at 0.44 m/s, 0.4 overturns)
+  surge_max: 0.25
+swim_test:
+  speed: 0.3              # m/s the forward check must reach (at surge_max)
+  yaw_rate: 0.5           # rad/s turn command
+  depth_step: 0.2         # m, up / down commands
+printer:
+  bed: [220.0, 220.0, 220.0]
+  min_wall: 1.2

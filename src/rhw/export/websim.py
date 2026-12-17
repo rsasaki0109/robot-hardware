@@ -30,17 +30,22 @@ YAW_GRID = (-0.6, -0.3, 0.0, 0.3, 0.6)  # rad/s, the browser's turn commands
 
 
 def has_websim(robot) -> bool:
-    """A walking, crawling or driving robot (legs, a biped gait, a snake or tracks; a stand pose, a floating
-    base) gets the browser simulation."""
+    """A walking, crawling, driving or swimming robot (legs, a biped gait, a snake, tracks or thrusters; a stand
+    pose, a floating base) gets the browser simulation."""
+    if robot.meta.get("underwater"):
+        return bool(robot.thrusters)
     walking = any(robot.meta.get(k) for k in ("legs", "biped", "snake", "tracked"))
     return walking and not robot.meta.get("fixed_base") and "stand" in robot.poses
 
 
-def websim_json(robot, out: Path) -> dict | None:
-    """Write ``websim.json`` (and ``policies/*.json``) into ``out``; None for robots without a walking gait."""
+def websim_json(robot, out: Path, res=None) -> dict | None:
+    """Write ``websim.json`` (and ``policies/*.json``) into ``out``; None for robots without a walking gait.
+    Underwater robots need the build result ``res`` (hydrostatics for the swim controller)."""
     biped = bool(robot.meta.get("biped"))
     if not has_websim(robot):
         return None
+    if robot.meta.get("underwater"):
+        return _underwater_websim(robot, out, res)
     if robot.meta.get("snake"):
         return _snake_websim(robot, out)
     if robot.meta.get("tracked"):
@@ -157,7 +162,9 @@ def _command_websim(robot, out: Path, joints: list[str], tables: list, labels: l
         "scene": "scene.xml",
         "keyframe": "stand",
         "joints": joints,
-        "q_nominal": [0.0 if robot.joint(n).wheel else float(robot.poses["stand"][n]) for n in joints],
+        "q_nominal": extra.pop("q_nominal")
+        if "q_nominal" in extra
+        else [0.0 if robot.joint(n).wheel else float(robot.poses["stand"][n]) for n in joints],
         "control_dt": cfg.control_dt,
         "ramp_s": 0.0,
         "settle_s": cfg.settle_s,
@@ -166,7 +173,7 @@ def _command_websim(robot, out: Path, joints: list[str], tables: list, labels: l
         "max_goal_step": float(safety.get("max_goal_step", 1e9)),
         "tick": 2 * np.pi / 4096,
         "base_body": robot.root,
-        "vx_grid": list(range(len(tables))),
+        "vx_grid": list(range(len(labels))),
         "vx_labels": labels,
         "balance": [],
         "leg_joints": [],
@@ -261,3 +268,43 @@ def _snake_websim(robot, out: Path) -> dict:
     }
     (out / "websim.json").write_text(json.dumps(data, separators=(",", ":")))
     return data
+
+
+def _underwater_websim(robot, out: Path, res) -> dict:
+    """Underwater robots: the swim controller (``rhw.control.swim``) as data, ported in ``viewer/sim.js``; the
+    menu holds its commands (``swim.COMMANDS``). Thrust commands are in newtons, already limited by the
+    controller (``torque_limit`` 1: the forcerange is left alone)."""
+    from ..control.swim import COMMANDS, SETTLE_S, make_controller
+
+    if res is None:
+        raise ValueError("underwater websim needs the build result")
+    ctl = make_controller(res)
+    s = robot.meta["swim"]
+    return _command_websim(
+        robot,
+        out,
+        list(ctl.names),
+        [],
+        [c[0] for c in COMMANDS],
+        keyframe="rest",
+        q_nominal=[0.0] * len(ctl.names),
+        torque_limit=1.0,
+        max_goal_step=ctl.max_step,
+        settle_s=SETTLE_S,
+        tick=None,
+        period=EnvConfig().control_dt,
+        amp_ramp_s=0.0,
+        command_label="command",
+        verb="Swim",
+        controller_label="depth/heading hold",
+        note="Same scene.xml and controller as <code>rhw.control.swim</code> (still fresh water, MuJoCo's ellipsoid "
+        "drag, ideal sensors). Watertightness cannot be simulated.",
+        fall_tilt_deg=90.0,
+        fall_height_m=-1.0,
+        swim={
+            **ctl.to_json(),
+            # (surge fraction, yaw rate rad/s, depth change m from where the reset leaves it)
+            "commands": [[fs, fr * s["yaw_rate"], fz * s["depth_step"]] for _, fs, fr, fz in COMMANDS],
+        },
+        water_surface_z=robot.meta["underwater"]["surface_z"],
+    )

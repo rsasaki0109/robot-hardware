@@ -45,6 +45,18 @@ class PurchasedPart:
 
 
 @dataclass
+class Thruster:
+    """A propeller thruster fixed to a link. ``pose`` (metres, link frame) is the thruster's centre; a positive
+    command pushes the vehicle along the pose's +z axis. Its mass, BOM line and visual are a PurchasedPart of the
+    same link; this only adds the force (MJCF: a site and a force actuator, in newtons)."""
+
+    name: str
+    link: str
+    pose: Pose
+    item: str  # catalog id (category thruster)
+
+
+@dataclass
 class Collision:
     """Primitive collision geometry (MJX/Isaac friendly). Sizes in metres."""
 
@@ -154,6 +166,7 @@ class Robot:
     electrical: dict[str, Any] = field(default_factory=dict)
     meta: dict[str, Any] = field(default_factory=dict)
     fixtures: list[Fixture] = field(default_factory=list)
+    thrusters: list[Thruster] = field(default_factory=list)
 
     def link(self, name: str) -> Link:
         for lk in self.links:

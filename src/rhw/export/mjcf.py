@@ -30,7 +30,11 @@ def to_mjcf(res: BuildResult, meshdir: str = "meshes", timestep: float = 0.002) 
         )
     )
     ET.SubElement(m, "compiler", angle="radian", meshdir=meshdir, autolimits="true")
-    ET.SubElement(m, "option", timestep=fmt(timestep), integrator="implicitfast")
+    uw = robot.meta.get("underwater")
+    opt = {"timestep": fmt(timestep), "integrator": "implicitfast"}
+    if uw:  # still water: MuJoCo's ellipsoid fluid model on every collision geom gives drag (no buoyancy)
+        opt.update(density=fmt(uw.get("water_density", 1000.0)), viscosity=fmt(uw.get("viscosity", 0.0009)))
+    ET.SubElement(m, "option", opt)
 
     default = ET.SubElement(m, "default")
     dv = ET.SubElement(default, "default", {"class": "visual"})
@@ -67,7 +71,12 @@ def to_mjcf(res: BuildResult, meshdir: str = "meshes", timestep: float = 0.002) 
     world = ET.SubElement(m, "worldbody")
     fixed = bool(robot.meta.get("fixed_base"))
     base_pos = np.asarray(robot.meta.get("base_pos", [0.0, 0.0, 0.3]), float)
-    z0 = standing_height(robot) if "stand" in robot.poses else float(base_pos[2])
+    z0 = standing_height(robot) if "stand" in robot.poses and not uw else float(base_pos[2])
+    hs = None
+    if uw:
+        from ..hydro import hydrostatics
+
+        hs = hydrostatics(res)
 
     def add_body(parent: ET.Element, link_name: str, pose: Pose, joint=None):
         attrs = {"name": link_name, **_pose_attrs(pose)}
@@ -114,6 +123,8 @@ def to_mjcf(res: BuildResult, meshdir: str = "meshes", timestep: float = 0.002) 
                 attrs.update(type="cylinder", size=fmt([c.size[0], c.size[1] / 2]))
             if c.friction is not None:
                 attrs["friction"] = fmt([c.friction, 0.02, 0.001])
+            if uw:
+                attrs["fluidshape"] = "ellipsoid"
             ET.SubElement(b, "geom", attrs)
         for name, p in lk.sites.items():
             ET.SubElement(
@@ -124,10 +135,23 @@ def to_mjcf(res: BuildResult, meshdir: str = "meshes", timestep: float = 0.002) 
                 size="0.005",
                 group="4",
             )
+        for t in robot.thrusters:
+            if t.link == link_name:
+                ET.SubElement(
+                    b,
+                    "site",
+                    {"name": f"thruster_{t.name}", "size": "0.01", "group": "4"} | _pose_attrs(t.pose),
+                )
+        if hs is not None and link_name == robot.root:
+            ET.SubElement(b, "site", name="cob", pos=fmt(hs["cob"]), size="0.008", group="4")
         for j in robot.children(link_name):
             add_body(b, j.child, j.origin, j)
 
-    root_pose = Pose(base_pos) if fixed else Pose(np.array([0, 0, z0 + 0.002]))
+    root_pose = Pose(base_pos) if fixed or uw else Pose(np.array([0, 0, z0 + 0.002]))
+    if uw:  # the buoyancy actuator's reference: world-aligned, on the water surface
+        ET.SubElement(
+            world, "site", name="water_surface", pos=fmt([0, 0, uw["surface_z"]]), size="0.01", group="4"
+        )
     add_body(world, robot.root, root_pose)
 
     excl = robot.meta.get("contact_exclude") or []
@@ -162,6 +186,45 @@ def to_mjcf(res: BuildResult, meshdir: str = "meshes", timestep: float = 0.002) 
                 "position",
                 {"class": j.actuator, "name": j.name, "joint": j.name, "ctrlrange": fmt([j.lower, j.upper])},
             )
+    for t in robot.thrusters:  # force along the site's z in newtons, first-order spin-up
+        it = cat[t.item]
+        from ..hydro import max_thrust
+
+        fwd, rev = max_thrust(it)
+        ET.SubElement(
+            actuator,
+            "general",
+            {
+                "name": t.name,
+                "site": f"thruster_{t.name}",
+                "gear": "0 0 1 0 0 0",
+                "ctrlrange": fmt([-rev, fwd]),
+                "forcerange": fmt([-rev, fwd]),
+                "dyntype": "filterexact",
+                "dynprm": fmt([it.get("sim.time_constant", 0.1)]),
+                "gainprm": "1",
+            },
+        )
+    if hs is not None:
+        # buoyancy: rho g V upward at the centre of buoyancy while submerged, fading linearly to 0 as the hull
+        # (height h) crosses the surface: F = clip(B/2 - (B/h) * z_cob_above_surface, 0, B)
+        B, h = hs["buoyancy_n"], float(uw["hull"]["height"])
+        ET.SubElement(
+            actuator,
+            "general",
+            {
+                "name": "buoyancy",
+                "site": "cob",
+                "refsite": "water_surface",
+                "gear": "0 0 1 0 0 0",
+                "gaintype": "fixed",
+                "gainprm": "0",
+                "biastype": "affine",
+                "biasprm": fmt([B / 2, -B / h, 0]),
+                "ctrllimited": "false",
+                "forcerange": fmt([0, B]),
+            },
+        )
     sensor = ET.SubElement(m, "sensor")
     if any("imu" in lk.sites for lk in robot.links):
         ET.SubElement(sensor, "framequat", name="imu_quat", objtype="site", objname="imu")
@@ -176,19 +239,23 @@ def to_mjcf(res: BuildResult, meshdir: str = "meshes", timestep: float = 0.002) 
         qj = [q.get(j.name, 0.0) for j in joints]
         if fixed:
             qpos = qj
+        elif uw:
+            qpos = [*map(float, base_pos), 1, 0, 0, 0] + qj
         else:
             z = standing_height(robot, pname) + 0.002 if pname == "stand" else z0 + 0.05
             qpos = [0, 0, z, 1, 0, 0, 0] + qj
         ctrl = [0.0 if j.wheel else q.get(j.name, 0.0) for j in joints if j.actuator]  # wheels at rest
+        ctrl += [0.0] * len(robot.thrusters) + ([0.0] if hs is not None else [])
         ET.SubElement(kf, "key", name=pname, qpos=fmt(qpos), ctrl=fmt(ctrl))
 
     ET.indent(m, space="  ")
     return ET.tostring(m, encoding="unicode") + "\n"
 
 
-def scene_xml(robot_file: str, name: str, rough: bool = False) -> str:
+def scene_xml(robot_file: str, name: str, rough: bool = False, water_surface: float | None = None) -> str:
     """Flat ground, or (``rough``) a height field named ``terrain`` that starts flat and is filled at run time
-    by ``rhw.terrain.rough_floor`` (8 x 8 m, 2.5 cm grid, up to 5 cm)."""
+    by ``rhw.terrain.rough_floor`` (8 x 8 m, 2.5 cm grid, up to 5 cm). With ``water_surface`` (z, m) the floor is
+    a pool bottom under still water (the robot file sets the fluid; this adds a see-through surface, visual only)."""
     if rough:
         floor = (
             '<geom name="floor" type="hfield" hfield="terrain" material="groundplane" '
@@ -199,7 +266,12 @@ def scene_xml(robot_file: str, name: str, rough: bool = False) -> str:
     else:
         floor = '<geom name="floor" size="0 0 0.05" type="plane" material="groundplane" friction="0.9 0.02 0.001"/>'
         hfield = ""
-        kind = "Flat ground scene"
+        kind = "Flat ground scene" if water_surface is None else "Pool scene (still water above the floor)"
+    if water_surface is not None:
+        floor += (
+            f'\n    <geom name="water" type="box" size="4 4 0.001" pos="0 0 {water_surface:g}" contype="0" '
+            'conaffinity="0" rgba="0.2 0.5 0.8 0.25"/>'
+        )
     return f"""<mujoco model="{name}_scene">
   <!-- GENERATED by rhw. {kind} for {name}. -->
   <include file="{robot_file}"/>

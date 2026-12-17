@@ -106,8 +106,9 @@ def cmd_site(a) -> int:
         "snake": 3,
         "crawler": 4,
         "dragon": 5,
-        "robot": 6,
-        "test stand": 7,
+        "ROV": 6,
+        "robot": 7,
+        "test stand": 8,
     }
     robots.sort(key=lambda r: (order.get(r["kind"], 3), "_" in r["name"], r["name"]))
     (site / "robots" / "index.json").write_text(json.dumps(robots, ensure_ascii=False))
@@ -121,7 +122,8 @@ def cmd_view(a) -> int:
 
     m = mujoco.MjModel.from_xml_path(str(Path(a.out) / a.robot / "scene.xml"))
     d = mujoco.MjData(m)
-    mujoco.mj_resetDataKeyframe(m, d, m.key("stand").id)
+    keys = [m.key(i).name for i in range(m.nkey)]
+    mujoco.mj_resetDataKeyframe(m, d, m.key("stand" if "stand" in keys else keys[0]).id)
     mujoco.viewer.launch(m, d)
     return 0
 

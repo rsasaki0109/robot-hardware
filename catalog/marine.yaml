@@ -1,0 +1,168 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+# Parts for underwater robots. Values are from the manufacturer's product pages (fetched 2026-12-17) unless a
+# field says ESTIMATE or ASSUMPTION. None of them has been measured here (verified: false).
+#
+# Displacement: an item's `mass_in_water` (published "weight in water", fresh water) gives the water it
+# displaces: (mass - mass_in_water) / 1000 kg/m^3. Items without it are inside the sealed enclosure (no
+# displacement of their own) or are the enclosure itself, whose outer volume robot.py computes.
+
+t200_thruster:
+  category: thruster
+  name: Blue Robotics T200 thruster (R2), 1 m cable
+  mass: 0.427
+  mass_in_water: 0.239
+  dims: [113.0, 100.0, 100.0]   # length along the thrust axis, overall diameter
+  price: {usd: 240.0, as_of: "2026-12", note: "qty 1-9; U.S. tariff surcharge $28.80 not included"}
+  sources:
+    - "https://bluerobotics.com/store/thrusters/t100-t200-thrusters/t200-thruster-r2-rp/"
+    - "https://cad.bluerobotics.com/T200-Public-Performance-Data-10-20V-September-2019.xlsx"
+  verified: false
+  geometry:
+    length: 113.0
+    diameter: 100.0             # overall
+    propeller_diameter: 76.0
+    mount: {screws: M3x0.5, count: 4, spacing: 19.0, thread_depth: 6.0, centre: M6x1.0}  # on the side of the duct
+  electrical: {voltage_min: 7.0, voltage_max: 20.0, current_max: 20.71}  # current_max: full throttle at 14 V (table)
+  performance:
+    # Published bench data at 14 V (the closest table to a 4S pack's 14.8 V nominal): [PWM us, current A,
+    # thrust kgf]; negative thrust is reverse. Every 48 us of the 4 us table, plus the deadband edges.
+    voltage: 14.0
+    curve:
+      - [1100, 20.71, -3.517]
+      - [1148, 15.64, -3.003]
+      - [1196, 11.0, -2.409]
+      - [1244, 7.04, -1.819]
+      - [1292, 4.29, -1.324]
+      - [1340, 2.2, -0.885]
+      - [1388, 0.8, -0.49]
+      - [1436, 0.2, -0.163]
+      - [1468, 0.0, 0.0]
+      - [1484, 0.0, 0.0]
+      - [1532, 0.0, 0.0]
+      - [1580, 0.4, 0.327]
+      - [1628, 1.3, 0.767]
+      - [1676, 2.9, 1.279]
+      - [1724, 5.2, 1.851]
+      - [1772, 8.4, 2.563]
+      - [1820, 12.3, 3.325]
+      - [1868, 17.18, 4.11]
+      - [1900, 20.36, 4.524]
+  sim:
+    time_constant: 0.1          # s, first-order spin-up from command to thrust (ASSUMPTION, not published)
+
+besc30_r3:
+  category: electronics
+  name: Blue Robotics Basic ESC (BESC30-R3), PWM 1100-1900 us
+  mass: 0.0163
+  price: {usd: 44.0, as_of: "2026-12", note: "qty 1-9; tariff surcharge $5.28 not included"}
+  sources: ["https://bluerobotics.com/store/thrusters/speed-controllers/besc30-r3/"]
+  verified: false
+  electrical: {voltage_in_max: 26.0, voltage_min: 7.0, current_max_continuous: 30.0}
+
+wte4_tube_acrylic_400:
+  category: enclosure
+  name: Blue Robotics 4" locking-series enclosure tube, cast acrylic, 400 mm (BR-101052-400)
+  mass: 1.004
+  dims: [400.0, 114.3, 114.3]
+  price: {usd: 325.0, as_of: "2026-12"}
+  sources: ["https://bluerobotics.com/store/watertight-enclosures/locking-series/wte-locking-tube-r1-vp/"]
+  verified: false
+  # depth rating: the published one for this length (short-term submersion < 2 weeks, acrylic)
+  geometry: {length: 400.0, outer_diameter: 114.3, inner_diameter: 101.6, depth_rating_m: 60}
+
+wte4_flange:
+  category: enclosure
+  name: Blue Robotics 4" O-ring flange, locking series (BR-100665), aluminium
+  mass: 0.107
+  price: {usd: 54.0, as_of: "2026-12"}
+  sources: ["https://bluerobotics.com/store/watertight-enclosures/locking-series/wte-flange-vp/"]
+  verified: false
+  geometry: {outer_diameter: 114.3, length: 27.0, piston_diameter: 103.95, piston_length: 19.1}
+
+wte4_dome:
+  category: enclosure
+  name: Blue Robotics 4" dome, hardened polycarbonate, 500 m (BR-100495)
+  mass: 0.081
+  price: {usd: 48.0, as_of: "2026-12"}
+  sources: ["https://bluerobotics.com/store/watertight-enclosures/locking-series/wte-end-cap-vp/"]
+  verified: false
+  geometry: {inner_radius: 43.5, wall: 3.75, depth_rating_m: 500}
+
+wte4_end_cap_10xm10:
+  category: enclosure
+  name: Blue Robotics 4" end cap, aluminium, 10 x M10 holes (BR-102993-002)
+  mass: 0.212
+  price: {usd: 46.0, as_of: "2026-12"}
+  sources: ["https://bluerobotics.com/store/watertight-enclosures/locking-series/wte-end-cap-vp/"]
+  verified: false
+  geometry: {thickness: 10.0, holes_m10: 10, depth_rating_m: 1000}
+
+wetlink_penetrator_m10:
+  category: cable
+  name: Blue Robotics WetLink penetrator, M10 (seal size to match the thruster cable OD, measure it)
+  mass: 0.0066                  # ESTIMATE: not listed; the M10 blank plug's in-air weight (same bulkhead)
+  price: {usd: 15.0, as_of: "2026-12", note: "M10 variants, qty 1-4"}
+  sources: ["https://bluerobotics.com/store/cables-connectors/penetrators/wlp-vp/"]
+  verified: false
+
+wetlink_blank_m10:
+  category: cable
+  name: Blue Robotics WetLink blank plug, M10 (BR-100434-010)
+  mass: 0.0066
+  price: {usd: 7.0, as_of: "2026-12"}
+  sources: ["https://bluerobotics.com/store/cables-connectors/wlp-blank/"]
+  verified: false
+
+enclosure_vent_m10:
+  category: cable
+  name: Blue Robotics enclosure vent and plug, M10 (BR-100783)
+  mass: 0.0143
+  price: {usd: 14.0, as_of: "2026-12"}
+  sources: ["https://bluerobotics.com/store/watertight-enclosures/enclosure-tools-supplies/vent-asm-r1/"]
+  verified: false
+
+ballast_200g:
+  category: ballast
+  name: Blue Robotics stainless steel ballast weight 200 g (AISI 316, BR-101039)
+  mass: 0.191
+  mass_in_water: 0.165
+  dims: [50.0, 25.0, 20.0]      # ESTIMATE: not listed (drawing only); used for the visual and the bay layout
+  price: {usd: 14.0, as_of: "2026-12", note: "tariff surcharge $1.68 not included"}
+  sources: ["https://bluerobotics.com/store/watertight-enclosures/ballast/ballast-200g-r2-rp/"]
+  verified: false
+
+bar02_depth_sensor:
+  category: sensor
+  name: Blue Robotics Bar02 pressure/depth sensor, 0-2 bar (~10 m), MS5837-02BA, I2C 0x76, M10 bulkhead (BR-107352-002)
+  mass: 0.0128
+  price: {usd: 80.0, as_of: "2026-12"}
+  sources: ["https://bluerobotics.com/store/sensors-cameras/sensors/bar30-sensor-r1/"]
+  verified: false
+  electrical: {voltage_in_max: 5.5, current_typical: 0.00125, current_max: 0.00125}
+  performance:
+    max_depth_m: 10.0
+    relative_accuracy_m: 0.02       # 0-60 C, fresh water
+    resolution_m: 0.00016
+    max_continuous_submersion_h: 24 # then dry the sensing element >= 2 h (manufacturer's note)
+
+float_r3318_small:
+  category: ballast
+  name: Blue Robotics subsea buoyancy foam R-3318, 124 x 86 x 48 mm block (BR-100398-001)
+  mass: 0.148
+  mass_in_water: -0.362         # published net buoyancy (lifting force) 362 g
+  dims: [124.0, 86.0, 48.0]
+  price: {usd: 22.0, as_of: "2026-12"}
+  sources: ["https://bluerobotics.com/store/watertight-enclosures/buoyancy/float-r3318-r1/"]
+  verified: false
+  performance: {density: 288.0, tested_depth_uncoated_m: 300}
+
+battery_li_4s_18ah:
+  category: power
+  name: Blue Robotics lithium-ion battery 14.8 V 18 Ah (4S6P, XT90S), cylindrical
+  mass: 1.152
+  dims: [146.0, 74.2, 74.2]     # length, diameter
+  price: {usd: 450.0, as_of: "2026-12", note: "tariff surcharge $54 not included; restricted shipping"}
+  sources: ["https://bluerobotics.com/store/comm-control-power/batteries/battery-li-4s-18ah-r3/"]
+  verified: false
+  electrical: {cells: 4, voltage_nominal: 14.8, voltage_max: 16.8, voltage_min: 12.0, capacity_ah: 18.0,
+               current_max: 60.0, current_burst_10s: 132.0}

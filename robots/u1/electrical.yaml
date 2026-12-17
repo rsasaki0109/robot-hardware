@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+# Electrical architecture as data. Checked by `rhw check` (power budget, voltage compatibility) and rendered as a
+# diagram (build/u1/electrical.mmd). Everything except the thrusters is inside the sealed hull.
+battery: battery_li_4s_18ah
+rails:
+  vbat:
+    source: battery
+    protection: [blade_fuse_40a, loop_key_xt90]
+    loads:
+      # duty: typical thrust as a fraction of the commanded limit (ESTIMATE); peak: all four at the limit
+      - {item: t200_thruster, qty: 4, esc: besc30_r3, duty: 0.4}
+      - {item: buck_5v_5a, qty: 1}
+  v5:
+    source: buck_5v_5a
+    loads:
+      - {item: raspberry_pi_5_4gb, qty: 1}
+      - {item: imu_bno085, qty: 1}
+      - {item: pca9685_pwm, qty: 1}
+      - {item: bar02_depth_sensor, qty: 1}
+buses:
+  pwm: {type: "I2C 400 kHz -> 4 x ESC PWM 1100-1900 us", master: raspberry_pi_5_4gb,
+        devices: [pca9685_pwm, besc30_r3]}
+  i2c: {type: "I2C 400 kHz", master: raspberry_pi_5_4gb, devices: [imu_bno085, bar02_depth_sensor]}

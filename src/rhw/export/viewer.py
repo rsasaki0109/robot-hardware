@@ -19,6 +19,8 @@ def robot_kind(robot) -> str:
         return "crawler"
     if robot.meta.get("dragon"):
         return "dragon"
+    if robot.meta.get("underwater"):
+        return "ROV"
     n = len(robot.meta.get("legs") or {})
     return {4: "quadruped", 6: "hexapod"}.get(n, "robot")
 
@@ -31,6 +33,7 @@ KIND_ICON = {
     "snake": "🐍",
     "crawler": "🚜",
     "dragon": "🐉",
+    "ROV": "🤿",
 }
 
 

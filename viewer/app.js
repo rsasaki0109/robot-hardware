@@ -200,6 +200,10 @@ function syncSimPose() {
   const dx = q[0] - controls.target.x, dy = q[1] - controls.target.y;
   controls.target.x += dx; controls.target.y += dy;
   camera.position.x += dx; camera.position.y += dy;
+  if (cfg.swim) {  // a swimming robot moves up and down too
+    const dz = q[2] - controls.target.z;
+    controls.target.z += dz; camera.position.z += dz;
+  }
 }
 
 async function resetSim() {
@@ -249,8 +253,12 @@ function stepSim(now) {
   if (sim.fallen) stopSim();
 }
 
+let simNote0 = null;
+let water = null;  // see-through water surface (underwater robots' scene.xml has the same)
+
 async function setupSim(base, simulate) {
   disposeSim();
+  if (water) { scene.remove(water); water = null; }
   simState.base = base;
   $("sim-fab").hidden = true;
   if (simulate === false) {  // fixed-base robots have no websim.json (robot.json "simulate")
@@ -262,9 +270,18 @@ async function setupSim(base, simulate) {
   $("sim-fab").hidden = !r.ok;
   if (!r.ok) return;
   const cfg = (simState.cfg = await r.json());
+  if (cfg.water_surface_z != null) {
+    water = new THREE.Mesh(new THREE.PlaneGeometry(8, 8), new THREE.MeshStandardMaterial({
+      color: 0x3377cc, transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false }));
+    water.position.z = cfg.water_surface_z;
+    scene.add(water);
+  }
   const ctrl = $("sim-ctrl");
   ctrl.innerHTML = "";
-  ctrl.add(new Option(cfg.ramp_s > 0 || cfg.vx_labels ? "open-loop gait" : "open-loop trot", ""));
+  ctrl.add(new Option(cfg.controller_label || (cfg.ramp_s > 0 || cfg.vx_labels ? "open-loop gait" : "open-loop trot"), ""));
+  simNote0 ??= $("sim-note").innerHTML;  // the walking robots' note, restored when switching back
+  $("sim-note").innerHTML = cfg.note || simNote0;
+  $("sim-verb").textContent = (cfg.verb || "walk").toLowerCase();
   for (const p of cfg.policies) {
     const note = p.current_design ? (p.gate_pass ? "gate PASS" : "gate not passed") : "trained on a DIFFERENT design";
     ctrl.add(new Option(`${p.name} (${note})`, p.name));

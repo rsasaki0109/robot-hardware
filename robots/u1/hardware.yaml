@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+# U1 ROV. Thrusters are driven by ESC PWM pulses from a PCA9685 board on the Pi's I2C bus. Nothing here has run:
+# the PWM driver is not written (no runtime). `sign` must be CHECKED on the real vehicle with the thruster out of
+# the water only briefly (a T200 must not run dry for long, see the manufacturer's guide), or in a bucket.
+bus: pca9685
+port: /dev/i2c-1
+address: 0x40
+pwm_hz: 50
+safety:
+  thrust_limit: 0.5       # fraction of the full-throttle thrust (forward and reverse) the runtime may command
+  max_goal_step: 1.0      # N per command (20 ms): thrust rate limit
+  neutral_us: 1500        # ESC arming and stop pulse
+imu:
+  driver: bno08x
+  port: /dev/i2c-1
+  address: 0x4A           # 0x4B if SA0 is pulled high
+  rate_hz: 100
+  mount_rpy_deg: [0, 0, 0]  # board axes relative to the base frame, as designed (robot.py). CHECK: rhw hw imu
+  int_gpio: null          # "<gpiochip>:<line>" that H_INTN is wired to. Required on hardware; not chosen yet
+thrusters:                # PCA9685 channel; sign: +1 if a pulse above neutral pushes the vehicle along the model's
+  H_L: {channel: 0, sign: 1, propeller: CCW}   # thruster axis (CHECK). Opposite propellers on each pair so the
+  H_R: {channel: 1, sign: 1, propeller: CW}    # pair's reaction torques cancel
+  V_L: {channel: 2, sign: 1, propeller: CCW}
+  V_R: {channel: 3, sign: 1, propeller: CW}

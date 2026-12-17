@@ -17,7 +17,19 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CATALOG_DIR = REPO_ROOT / "catalog"
 
-CATEGORIES = {"actuator", "compute", "electronics", "power", "sensor", "fastener", "hardware", "cable"}
+CATEGORIES = {
+    "actuator",
+    "compute",
+    "electronics",
+    "power",
+    "sensor",
+    "fastener",
+    "hardware",
+    "cable",
+    "thruster",
+    "enclosure",
+    "ballast",
+}
 
 
 @dataclass(frozen=True)
