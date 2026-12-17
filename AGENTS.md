@@ -128,7 +128,9 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
   `swim.surge_max_back` (pitch is passive; the printed `tail` plate stabilises it going forward). Watertightness cannot be simulated. No tether, PWM driver or runtime yet.
 - `robots/f1/` is a 1S indoor quadcopter (whoop): one printed ducted frame, four rotors (`Thruster.spin`, the propeller's
   drag torque in the MJCF gear; `rhw.thrust` turns the motor's one published point into thrust ~ command^2). `meta.aerial`
-  sets still air. Checks `flight.*` (thrust/weight, hover throttle, 100 g class, endurance), `geom.parts`,
+  sets still air. `rhw.control.fly.RotorPlant` sits between the controller and MuJoCo: thrust ~ battery voltage^2
+  (`rhw.battery`, an assumed cell model in the catalog's `sim` block) and ground effect; the controller compensates
+  the voltage as Betaflight does. Checks `flight.*` (thrust/weight, hover throttle, 100 g class, endurance, thrust on a low battery), `geom.parts`,
   `thruster.flow.*` (propeller disc clear), `sim.fly.*` (`rhw.control.fly`, ported in `viewer/sim.js`). A person flies the
   real one with Betaflight; rhw has no runtime for it and `rhw run` refuses it. Never arm a drone from an agent.
 - `robots/q1/` is the first robot. `robot.py` may define `checks(res)` for robot-specific rules.

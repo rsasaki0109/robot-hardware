@@ -194,9 +194,11 @@ def to_mjcf(res: BuildResult, meshdir: str = "meshes", timestep: float = 0.002) 
         t
     ) in robot.thrusters:  # force along the site's z in newtons, first-order spin-up, propeller drag torque
         it = cat[t.item]
-        from ..thrust import max_thrust
+        from ..thrust import max_thrust, rotor_force_max
 
         fwd, rev = max_thrust(it)
+        if t.spin:  # a rotor: rhw.control.fly.RotorPlant scales the command by voltage and ground effect
+            fwd = rotor_force_max(robot, cat, it)
         ET.SubElement(
             actuator,
             "general",

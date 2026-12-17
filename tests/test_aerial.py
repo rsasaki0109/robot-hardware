@@ -114,7 +114,9 @@ def test_report_flies_and_passes(f1_build):
     status = {c["id"]: c["status"] for c in rep["checks"]}
     for k in ("thrust_to_weight", "hover_throttle", "mass_class", "endurance"):
         assert status[f"flight.{k}"] == "pass"
-    for k in ("takeoff", "forward", "side", "turn", "up", "down", "recover"):
+    for k in ("thrust_low_battery",):
+        assert status[f"flight.{k}"] == "pass"
+    for k in ("takeoff", "forward", "side", "turn", "up", "down", "recover", "land", "low_battery"):
         assert status[f"sim.fly.{k}"] == "pass"
     assert status["geom.parts"] == "pass"
     assert all(status[f"thruster.flow.{n}"] == "pass" for n in ("FL", "FR", "RL", "RR"))
@@ -134,7 +136,9 @@ def test_mjcf_rotors(f1_build, cat):
     k = mot.get("sim.torque_ratio")
     for name, spin in (("FL", -1), ("FR", 1)):
         a = m.actuator(name).id
-        assert m.actuator_ctrlrange[a] == pytest.approx([0, max_thrust(mot)[0]])
+        # room for a full battery (thrust ~ V^2) in full ground effect: the plant scales the controller's command
+        top = max_thrust(mot)[0] * (4.35 / 3.7) ** 2 * 4 / 3
+        assert m.actuator_ctrlrange[a] == pytest.approx([0, top])
         np.testing.assert_allclose(m.actuator_gear[a], [0, 0, 1, 0, 0, -spin * k])
     # at rest on the floor, the battery underneath
     d = mujoco.MjData(m)
@@ -171,7 +175,7 @@ for (const c of {commands}) {{
   const sim = new WebSim(mj, model, cfg, null);
   sim.reset(c, 0);
   for (let i = 0; i < {steps}; i++) sim.step();
-  out[c] = Array.from(sim.d.qpos);
+  out[c] = [...Array.from(sim.d.qpos), sim.bat ? sim.bat.soc : 0];
   sim.delete();
 }}
 console.log(JSON.stringify(out));
@@ -202,8 +206,75 @@ def test_browser_sim_matches_fly_run(f1_build, f1_res, tmp_path):
     )
     js = json.loads(subprocess.run(["node", str(script)], capture_output=True, text=True, check=True).stdout)
     for i in idx:
-        q = fly_run(f1_build[0] / "scene.xml", f1_res, COMMANDS[i][0], steps * 0.002)
-        np.testing.assert_allclose(js[str(i)], q, atol=1e-6)
+        q, soc = fly_run(f1_build[0] / "scene.xml", f1_res, COMMANDS[i][0], steps * 0.002)
+        np.testing.assert_allclose(js[str(i)][:-1], q, atol=1e-6)
+        assert js[str(i)][-1] == pytest.approx(soc, abs=1e-9) and soc < 1.0
+
+
+def test_ground_effect():
+    from rhw.thrust import GROUND_EFFECT_MAX, ground_effect
+
+    R = 0.02
+    assert ground_effect(10.0, R) == pytest.approx(1.0, abs=1e-6)  # far from the floor: none
+    assert ground_effect(R, R) == pytest.approx(1 / (1 - 1 / 16))  # Cheeseman-Bennett at h = R
+    assert ground_effect(0.0, R) == pytest.approx(GROUND_EFFECT_MAX)  # clipped at h = R / 2
+
+
+def test_battery_sags_under_load(cat):
+    from rhw.battery import Battery
+
+    b = Battery(cat["battery_1s_450mah_bt20"])
+    assert b.ocv() == pytest.approx(4.35) and b.ocv(0.0) == pytest.approx(3.3)
+    v, i = b.terminal(20.0, 0.3)
+    assert v < b.ocv() and v == pytest.approx(b.ocv() - b.r * i)  # consistent
+    v2, _ = b.terminal(20.0, 0.3, soc=0.2)
+    assert v2 < v  # emptier, lower
+
+
+def test_sag_compensation_restores_the_thrust(f1_res):
+    from rhw.control.fly import G, make_controller
+
+    ctl = make_controller(f1_res)
+    ctl.max_step = np.inf  # one step from rest: no rate limit
+    ctl.reset(np.zeros(3), 0.0)
+    obs = {"pos": np.array([0, 0, 1.0]), "vel": np.zeros(3), "R": np.eye(3), "w": np.zeros(3)}
+    cmd = {"vx": 0.0, "vy": 0.0, "yaw_rate": 0.0, "z": 1.0}
+    f_nom = ctl.step(dict(obs), cmd, 0.002)
+    ctl.reset(np.zeros(3), 0.0)
+    v = 3.4  # a low battery: the throttle goes up so that the thrust (command x (V / V_ref)^2) is the same
+    f_low = ctl.step(dict(obs, vbat=v), cmd, 0.002)
+    np.testing.assert_allclose(f_low * (v / ctl.v_ref) ** 2, f_nom, rtol=1e-9)
+    assert np.sum(f_nom) == pytest.approx(ctl.mass * G, rel=1e-6)
+
+
+def test_endurance_and_low_battery_checks(f1_res):
+    from rhw.checks import check_flight
+
+    res = {r.id: r for r in check_flight(f1_res)}
+    end = res["flight.endurance"]
+    assert end.status == "pass" and end.details["soc_end"] == pytest.approx(0.2, abs=0.01)
+    low = res["flight.thrust_low_battery"]
+    assert low.status == "pass" and low.value < res["flight.thrust_to_weight"].value  # the sag costs thrust
+
+
+@pytest.mark.slow
+def test_without_sag_compensation_the_altitude_is_off(f1_build, f1_res):
+    """A full battery pushes ~25 % harder than the reference voltage: without the compensation the take-off
+    overshoots by about 20 cm (the altitude integrator removes it only slowly), with it by a few."""
+    from rhw.control.fly import Flight, command
+
+    over = {}
+    for comp in (True, False):
+        fl = Flight(f1_build[0] / "scene.xml", f1_res)
+        if not comp:
+            fl.ctl.v_ref = None
+        z = fl.z_floor + 1.0
+        peak = -np.inf
+        for _ in range(int(4.0 / fl.dt)):
+            fl.step(command(f1_res.robot, "hover", z))
+            peak = max(peak, fl.d.qpos[2] - z)
+        over[comp] = peak
+    assert over[False] > 0.15 and over[True] < 0.05
 
 
 def test_runtime_refuses_the_drone():

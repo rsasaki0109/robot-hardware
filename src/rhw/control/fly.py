@@ -38,7 +38,7 @@ COMMANDS = (
     ("down", 0.0, 0.0, 0.0, -1.0),
     ("forward + turn", 1.0, 0.0, 1.0, 0.0),
 )
-MODES = ("takeoff", "forward", "side", "turn", "up", "down", "recover")
+MODES = ("takeoff", "forward", "side", "turn", "up", "down", "recover", "land", "low_battery")
 
 
 def _vee(S: np.ndarray) -> np.ndarray:
@@ -55,6 +55,7 @@ class FlyController:
     mass: float
     inertia: np.ndarray  # (3,) principal moments about the centre of gravity, body axes
     tilt_max: float  # rad
+    v_ref: float | None = None  # V: the motor's reference voltage; sag compensation when ``obs`` has "vbat"
     gains: dict = field(
         default_factory=lambda: {
             "kp": 6.0,  # 1/s^2: position
@@ -67,8 +68,8 @@ class FlyController:
             "kyaw": 36.0,  # 1/s^2: yaw (slower: the drag torque is small)
             "kr": 8.0,  # 1/s: yaw rate
             "pmax": 0.5,  # m: largest position error the reference may run ahead
-            "izmax": 2.0,  # m/s^2: altitude integrator authority
-            "iwin": 0.1,  # m: altitude error below which the integrator runs
+            "izmax": 3.0,  # m/s^2: altitude integrator authority (ground effect, model errors)
+            "iwin": 0.3,  # m: altitude error below which the integrator runs
         }
     )
 
@@ -95,6 +96,7 @@ class FlyController:
             float(mass),
             np.asarray(inertia, float),
             float(np.radians(robot.meta["fly"]["tilt_max_deg"])),
+            cat[robot.thrusters[0].item].get("performance.voltage"),
         )
 
     def reset(self, pos: np.ndarray, yaw: float) -> None:
@@ -140,20 +142,25 @@ class FlyController:
         T = float(F @ R[:, 2])
         return np.array([T, *M])
 
-    def mix(self, u: np.ndarray) -> np.ndarray:
-        """Rotor forces for the wrench ``u``; yaw is scaled down first if a rotor would leave its range."""
+    def mix(self, u: np.ndarray, scale: float = 1.0) -> np.ndarray:
+        """Rotor forces for the wrench ``u``; yaw is scaled down first if a rotor would leave its range (the
+        command limits times ``scale``, the thrust the battery's voltage allows)."""
         base = self.P @ np.array([u[0], u[1], u[2], 0.0])
         yaw = self.P @ np.array([0.0, 0.0, 0.0, u[3]])
         k = 1.0
-        for b, y, lo, hi in zip(base, yaw, self.lo, self.hi, strict=True):
+        for b, y, lo, hi in zip(base, yaw, self.lo * scale, self.hi * scale, strict=True):
             if y > 1e-12 and b + y > hi:
                 k = min(k, max(hi - b, 0.0) / y)
             elif y < -1e-12 and b + y < lo:
                 k = min(k, max(b - lo, 0.0) / -y)
-        return np.clip(base + k * yaw, self.lo, self.hi)
+        return np.clip(base + k * yaw, self.lo * scale, self.hi * scale)
 
     def step(self, obs: dict, cmd: dict, dt: float) -> np.ndarray:
-        f = self.mix(self.wrench(obs, cmd, dt))
+        """Rotor commands: thrust in N at the reference voltage (the throttle). With the battery's voltage in
+        ``obs["vbat"]`` (Betaflight measures it), the thrust the controller wants is divided by (V / V_ref)^2, as
+        Betaflight's vbat_sag_compensation does (modelled here at 100 %)."""
+        scale = (obs["vbat"] / self.v_ref) ** 2 if obs.get("vbat") and self.v_ref else 1.0
+        f = self.mix(self.wrench(obs, cmd, dt), scale) / scale
         f = np.clip(f, self.last - self.max_step, self.last + self.max_step)
         self.last = f
         return f
@@ -168,8 +175,102 @@ class FlyController:
             "mass": self.mass,
             "inertia": self.inertia.tolist(),
             "tilt_max": self.tilt_max,
+            "v_ref": self.v_ref,
             "gains": self.gains,
         }
+
+
+def other_current(robot, cat) -> float:
+    """Typical current of everything on the battery but the rotors (the flight controller)."""
+    e = robot.electrical or {}
+    return float(
+        sum(
+            cat[ld["item"]].get("electrical.current_typical", 0.0) * ld.get("qty", 1)
+            for r in e.get("rails", {}).values()
+            if r["source"] == "battery"
+            for ld in r["loads"]
+            if cat[ld["item"]].category != "thruster"
+        )
+    )
+
+
+class RotorPlant:
+    """What the rotors make of the controller's command, which is a thrust in N at the motor's reference voltage
+    out of ground effect (the throttle, through thrust ~ command^2): times (V / V_ref)^2 (rpm ~ kv V) at the
+    battery's present terminal voltage, times the ground-effect factor at each rotor's height above the floor
+    (``rhw.thrust.ground_effect``, the floor at z = 0). The rotors draw their power at the motor's published
+    efficiency (g/W) from ``rhw.battery.Battery``; the electronics a constant current. The controller does not
+    know the voltage or the height: its altitude integrator has to make up for both. Sim only, UNVERIFIED."""
+
+    def __init__(self, robot, cat, soc: float = 1.0):
+        from ..battery import Battery
+
+        it = cat[robot.thrusters[0].item]
+        self.v_ref = float(it.get("performance.voltage"))
+        self.eff = float(it.get("performance.efficiency_g_per_w"))
+        self.radius = float(cat[it.get("performance.propeller")].get("geometry")["diameter"]) / 2e3
+        self.battery = Battery(cat[robot.electrical["battery"]], soc)
+        self.i_other = other_current(robot, cat)
+
+    def forces(self, f_cmd: np.ndarray, heights: np.ndarray) -> np.ndarray:
+        from ..thrust import ground_effect
+
+        v = self.battery.voltage()
+        return np.asarray(f_cmd, float) * (v / self.v_ref) ** 2 * ground_effect(heights, self.radius)
+
+    def drain(self, forces: np.ndarray, dt: float) -> None:
+        from ..thrust import KGF
+
+        p = float(np.sum(forces)) / KGF * 1e3 / self.eff
+        self.battery.step(p / self.battery.voltage() + self.i_other, dt)
+
+    def to_json(self) -> dict:
+        b = self.battery
+        return {
+            "v_ref": self.v_ref,
+            "eff": self.eff,
+            "radius": self.radius,
+            "kgf": 9.80665,
+            "soc": b.soc,
+            "capacity_c": b.capacity_c,
+            "r": b.r,
+            "ocv": [b.soc_pts.tolist(), b.ocv_pts.tolist()],
+            "i_other": self.i_other,
+        }
+
+
+class Flight:
+    """The controller, the rotor plant and MuJoCo for one flight: ``step`` is one physics step."""
+
+    def __init__(self, scene, res, soc: float = 1.0):
+        import mujoco
+
+        self.mj = mujoco
+        robot = res.robot
+        self.robot = robot
+        self.m = mujoco.MjModel.from_xml_path(str(scene))
+        self.d = mujoco.MjData(self.m)
+        mujoco.mj_resetDataKeyframe(self.m, self.d, self.m.key("rest").id)
+        mujoco.mj_forward(self.m, self.d)
+        self.base = self.m.body(robot.root).id
+        self.ctl = make_controller(res)
+        self.act = np.array([self.m.actuator(n).id for n in self.ctl.names])
+        self.sites = np.array([self.m.site(f"thruster_{n}").id for n in self.ctl.names])
+        self.plant = RotorPlant(robot, res.catalog, soc)
+        self.dt = self.m.opt.timestep
+        self.z_floor = float(self.d.qpos[2])  # resting height of the base frame on the floor
+        self.ctl.reset(self.d.qpos[:3], _yaw(self.d.xmat[self.base].reshape(3, 3)))
+
+    def step(self, cmd: dict) -> np.ndarray:
+        d = self.d
+        obs = observe(d, self.base)
+        obs["vbat"] = self.plant.battery.voltage()  # the flight controller's voltage sensor (ideal)
+        f_cmd = self.ctl.step(obs, cmd, self.dt)
+        f = self.plant.forces(f_cmd, d.site_xpos[self.sites, 2])
+        d.ctrl[self.act] = f
+        self.mj.mj_step(self.m, d)
+        self.plant.drain(f, self.dt)
+        return f
 
 
 def observe(d, base: int) -> dict:
@@ -211,59 +312,41 @@ def _yaw(R: np.ndarray) -> float:
 TAKEOFF_S = 2.0  # s the browser simulation hovers after the take-off before it applies the selected command
 
 
-def fly_run(scene, res, name: str, duration: float, takeoff_s: float = TAKEOFF_S) -> np.ndarray:
-    """What the browser simulation runs (``viewer/sim.js``): from the floor, take off to ``hover_z`` and hover for
-    ``takeoff_s``, then the command ``name`` (``COMMANDS``). Returns the final qpos."""
-    import mujoco
-
-    robot = res.robot
-    m = mujoco.MjModel.from_xml_path(str(scene))
-    d = mujoco.MjData(m)
-    mujoco.mj_resetDataKeyframe(m, d, m.key("rest").id)
-    mujoco.mj_forward(m, d)
-    base = m.body(robot.root).id
-    ctl = make_controller(res)
-    act = np.array([m.actuator(n).id for n in ctl.names])
-    ctl.reset(d.qpos[:3], _yaw(d.xmat[base].reshape(3, 3)))
-    z = float(d.qpos[2]) + float(robot.meta["fly"]["hover_z"])
-    hover, cmd = command(robot, "hover", z), command(robot, name, z)
-    dt = m.opt.timestep
-    for k in range(int(round(duration / dt))):
-        d.ctrl[act] = ctl.step(observe(d, base), hover if k * dt < takeoff_s else cmd, dt)
-        mujoco.mj_step(m, d)
-    return d.qpos.copy()
+def fly_run(scene, res, name: str, duration: float, takeoff_s: float = TAKEOFF_S) -> tuple[np.ndarray, float]:
+    """What the browser simulation runs (``viewer/sim.js``): from the floor on a full battery, take off to
+    ``hover_z`` and hover for ``takeoff_s``, then the command ``name`` (``COMMANDS``). Returns the final qpos and
+    the battery's state of charge."""
+    fl = Flight(scene, res)
+    z = fl.z_floor + float(res.robot.meta["fly"]["hover_z"])
+    hover, cmd = command(res.robot, "hover", z), command(res.robot, name, z)
+    for k in range(int(round(duration / fl.dt))):
+        fl.step(hover if k * fl.dt < takeoff_s else cmd)
+    return fl.d.qpos.copy(), fl.plant.battery.soc
 
 
 def fly_test(scene, res, mode: str, duration: float | None = None) -> dict:
     """One flight check on ``scene`` (path), the controller running every physics step (an FC's rate loop is
     faster still). Modes: takeoff (from the floor to ``hover_z``, then hold; 6 s), forward / side (``speed``,
     5 s), turn (``yaw_rate``, 4 s), up / down (``climb`` step, 4 s), recover (hovering, kicked to a roll rate of
-    8 rad/s, 3 s). All but takeoff start hovering at ``hover_z``."""
+    8 rad/s, 3 s), land (the altitude target lowered at ``land_speed`` to below the floor, 5 s:
+    through the ground effect), low_battery (the up step from a battery
+    at ``low_soc``). All but takeoff start hovering at ``hover_z``. The rotors run through ``RotorPlant`` (battery
+    voltage, ground effect)."""
     import mujoco
 
     robot = res.robot
     f = robot.meta["fly"]
-    m = mujoco.MjModel.from_xml_path(str(scene))
-    d = mujoco.MjData(m)
-    mujoco.mj_resetDataKeyframe(m, d, m.key("rest").id)
-    base = m.body(robot.root).id
-    ctl = make_controller(res)
-    act = np.array([m.actuator(n).id for n in ctl.names])
-    dt = m.opt.timestep
-    z_floor = float(d.qpos[2])  # resting height of the base frame on the floor
+    fl = Flight(scene, res, soc=float(f["low_soc"]) if mode == "low_battery" else 1.0)
+    m, d, base, ctl, act, dt = fl.m, fl.d, fl.base, fl.ctl, fl.act, fl.dt
+    z_floor = fl.z_floor
     z_hover = z_floor + float(f["hover_z"])
     if mode != "takeoff":  # start in the air, hovering
         d.qpos[2] = z_hover
         mujoco.mj_forward(m, d)
         ctl.reset(d.qpos[:3], 0.0)
         cmd = command(robot, "hover", z_hover)
-        d.act[:] = 0.0
         for _ in range(int(round(1.5 / dt))):
-            d.ctrl[act] = ctl.step(observe(d, base), cmd, dt)
-            mujoco.mj_step(m, d)
-    else:
-        mujoco.mj_forward(m, d)
-        ctl.reset(d.qpos[:3], 0.0)
+            fl.step(cmd)
     z0 = float(d.qpos[2])
     name = {
         "takeoff": "hover",
@@ -273,13 +356,23 @@ def fly_test(scene, res, mode: str, duration: float | None = None) -> dict:
         "up": "up",
         "down": "down",
         "recover": "hover",
+        "land": "hover",
+        "low_battery": "up",
     }[mode]
-    cmd = command(robot, name, z_hover)
+    cmd = command(robot, name, z_floor if mode == "land" else z_hover)
     duration = (
         duration
-        or {"takeoff": 6.0, "forward": 5.0, "side": 5.0, "turn": 4.0, "up": 4.0, "down": 4.0, "recover": 3.0}[
-            mode
-        ]
+        or {
+            "takeoff": 6.0,
+            "forward": 5.0,
+            "side": 5.0,
+            "turn": 4.0,
+            "up": 4.0,
+            "down": 4.0,
+            "recover": 3.0,
+            "land": 5.0,
+            "low_battery": 4.0,
+        }[mode]
     )
     if mode == "recover":
         d.qvel[3] += 8.0
@@ -290,9 +383,13 @@ def fly_test(scene, res, mode: str, duration: float | None = None) -> dict:
     tilt_max, f_max, f_sum, samples = 0.0, np.zeros(len(act)), np.zeros(len(act)), []
     floor = m.geom("floor").id
     touched = False
+    vz_touch, v_min = None, fl.plant.battery.voltage()
     for k in range(n):
-        d.ctrl[act] = ctl.step(observe(d, base), cmd, dt)
-        mujoco.mj_step(m, d)
+        vz_before = float(d.qvel[2])
+        if mode == "land":  # descend at land_speed to below the floor (a pilot lowering the throttle)
+            cmd["z"] = max(z_hover - float(f["land_speed"]) * k * dt, z_floor - 0.1)
+        fl.step(cmd)
+        v_min = min(v_min, fl.plant.battery.voltage())
         R = d.xmat[base].reshape(3, 3)
         y = _yaw(R)
         yaw_total += (y - yaw_prev + np.pi) % (2 * np.pi) - np.pi
@@ -303,6 +400,8 @@ def fly_test(scene, res, mode: str, duration: float | None = None) -> dict:
         f_max = np.maximum(f_max, fa)
         f_sum += fa
         if mode != "takeoff" and any(floor in (c.geom1, c.geom2) for c in d.contact[: d.ncon]):
+            if not touched:
+                vz_touch = vz_before
             touched = True
         if k % 10 == 0:
             Rh = np.array([[np.cos(y), -np.sin(y)], [np.sin(y), np.cos(y)]])
@@ -333,6 +432,9 @@ def fly_test(scene, res, mode: str, duration: float | None = None) -> dict:
         "max_tilt_deg": tilt_max,
         "max_tilt_late_deg": float(np.max(s[late, 5])),
         "touched_floor": touched,
+        "touchdown_vz": vz_touch,
+        "voltage_min": float(v_min),
+        "soc_end": float(fl.plant.battery.soc),
         "thrust_max_n": {n_: float(v) for n_, v in zip(ctl.names, f_max, strict=True)},
         "thrust_mean_n": {n_: float(v / n) for n_, v in zip(ctl.names, f_sum, strict=True)},
         "thrust_allowed_n": float(np.max(ctl.hi)),

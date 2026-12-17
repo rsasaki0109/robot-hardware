@@ -59,3 +59,24 @@ def command_limits(robot, cat) -> dict[str, tuple[float, float]]:
         fwd, rev = max_thrust(cat[t.item])
         out[t.name] = (-lim * rev, lim * fwd)
     return out
+
+
+GROUND_EFFECT_MAX = 4.0 / 3.0  # the factor at a height of half the rotor radius, where the formula is clipped
+
+
+def ground_effect(height_m, radius_m: float):
+    """Thrust factor of a rotor ``height_m`` above the floor at the same power (Cheeseman and Bennett, 1955):
+    1 / (1 - (R / 4h)^2), clipped below h = R / 2. An open-rotor result; for a ducted whoop it is an
+    ASSUMPTION."""
+    h = np.maximum(np.asarray(height_m, float), radius_m / 2)
+    return 1.0 / (1.0 - (radius_m / (4.0 * h)) ** 2)
+
+
+def rotor_force_max(robot, cat, item) -> float:
+    """Largest force a rotor can make in the simulation (MJCF range): full-throttle thrust at the battery's full
+    charge (thrust ~ voltage^2) in full ground effect. A thruster's table needs no such headroom."""
+    fwd, _ = max_thrust(item)
+    if item.get("performance.curve") is not None or not robot.electrical:
+        return fwd
+    v_max = cat[robot.electrical["battery"]].get("electrical.voltage_max")
+    return fwd * (v_max / item.get("performance.voltage")) ** 2 * GROUND_EFFECT_MAX

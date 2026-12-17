@@ -186,6 +186,7 @@ function showSimState(extra = "") {
   const s = simState.sim && simState.sim.state();
   $("sim-state").innerHTML = s
     ? `t ${s.t.toFixed(1)} s · x ${s.x.toFixed(2)} m · y ${s.y.toFixed(2)} m · vx ${s.vx.toFixed(2)} m/s · tilt ${s.tilt.toFixed(1)}°` +
+      (s.volts != null ? ` · battery ${s.volts.toFixed(2)} V (${(100 * s.soc).toFixed(0)} %)` : "") +
       (s.fallen ? ' · <span class="st-fail">fallen</span>' : "") + extra
     : extra;
 }

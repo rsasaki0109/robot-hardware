@@ -25,6 +25,7 @@ flight:
   hover_throttle_max: 0.5       # hover thrust per motor as a fraction of its allowed thrust
   mass_class_kg: 0.1            # Japan: aircraft under 100 g are not "unmanned aircraft" (registration) - CHECK local law
   endurance_min: 3.0            # minutes of hover on one battery, to 80 % depth of discharge
+  thrust_to_weight_low_min: 1.5 # at the end of that hover (sagging battery, full throttle)
 fly_test:
   start_z: 0.0                  # m above the floor's resting height (on the floor)
   hover_z: 1.0                  # m, take-off target
@@ -32,6 +33,9 @@ fly_test:
   yaw_rate: 1.5                 # rad/s, turn command
   climb: 0.5                    # m, up/down step
   tilt_max_deg: 25.0            # the controller's tilt limit
+  low_soc: 0.2                  # state of charge of the low-battery climb (where flight.endurance stops)
+  land_speed: 0.3               # m/s, the landing's descent command
+  touchdown_vz_max: 0.5         # m/s, landing
 printer:
   bed: [220.0, 220.0, 220.0]
   min_wall: 0.8

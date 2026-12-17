@@ -152,6 +152,10 @@ export class WebSim {
       this.pRef = [d.qpos[0], d.qpos[1]];
       this.yawRef = this.yaw();
       this.iz = 0;
+      // rhw.control.fly.RotorPlant: a full battery at every reset
+      const p = cfg.fly.plant;
+      this.bat = { soc: p.soc, current: 0 };
+      this.rotorSites = cfg.joints.map((n) => m.site(`thruster_${n}`).id);
     }
     this.lastTarget = this.act.map((i) => d.ctrl[i]);
     this.lastAction = new Array(cfg.joints.length).fill(0);
@@ -218,6 +222,8 @@ export class WebSim {
     const { d, cfg } = this;
     const s = cfg.fly, g = s.gains, dt = cfg.control_dt;
     const c = this.k * dt < s.takeoff_s ? this.flyHover : this.flyCmd;
+    // battery-sag compensation (FlyController.step): the limits in actual thrust, the command divided back
+    const scale = (this.vbat() / s.v_ref) ** 2;
     const R = this.R(); // row-major: R[3 * i + j]
     const w = [d.qvel[3], d.qvel[4], d.qvel[5]];
     const cy = Math.cos(this.yawRef), sy = Math.sin(this.yawRef);
@@ -265,20 +271,64 @@ export class WebSim {
     let k = 1;
     base.forEach((b, i) => {
       const y = yaw[i];
-      if (y > 1e-12 && b + y > s.hi[i]) k = Math.min(k, Math.max(s.hi[i] - b, 0) / y);
-      else if (y < -1e-12 && b + y < s.lo[i]) k = Math.min(k, Math.max(b - s.lo[i], 0) / -y);
+      const lo = s.lo[i] * scale, hi = s.hi[i] * scale;
+      if (y > 1e-12 && b + y > hi) k = Math.min(k, Math.max(hi - b, 0) / y);
+      else if (y < -1e-12 && b + y < lo) k = Math.min(k, Math.max(b - lo, 0) / -y);
     });
     return base.map((b, i) => {
-      const f = clip(b + k * yaw[i], s.lo[i], s.hi[i]);
+      const f = clip(b + k * yaw[i], s.lo[i] * scale, s.hi[i] * scale) / scale;
       return clip(f, this.lastTarget[i] - cfg.max_goal_step, this.lastTarget[i] + cfg.max_goal_step);
     });
+  }
+
+  // rhw.battery.Battery.voltage: open-circuit voltage at the state of charge minus R x the last step's current
+  vbat() {
+    const p = this.cfg.fly.plant, [xs, ys] = p.ocv, x = this.bat.soc;
+    let v;
+    if (x <= xs[0]) v = ys[0];
+    else if (x >= xs[xs.length - 1]) v = ys[ys.length - 1];
+    else {
+      let i = 0;
+      while (x > xs[i + 1]) i++;
+      v = ys[i] + ((ys[i + 1] - ys[i]) * (x - xs[i])) / (xs[i + 1] - xs[i]);
+    }
+    return v - p.r * this.bat.current;
+  }
+
+  // rhw.control.fly.RotorPlant.forces: thrust ~ V^2, ground effect (rhw.thrust.ground_effect, floor at z = 0)
+  rotorForces(fCmd) {
+    const p = this.cfg.fly.plant, R = p.radius, sc = (this.vbat() / p.v_ref) ** 2;
+    return fCmd.map((f, i) => {
+      const h = Math.max(this.d.site_xpos[3 * this.rotorSites[i] + 2], R / 2);
+      return (f * sc) / (1 - (R / (4 * h)) ** 2);
+    });
+  }
+
+  // RotorPlant.drain: rotor power at the published efficiency plus the electronics' current
+  drain(f, dt) {
+    const p = this.cfg.fly.plant;
+    const power = (f.reduce((a, v) => a + v, 0) / p.kgf) * 1e3 / p.eff;
+    const i = power / this.vbat() + p.i_other;
+    this.bat.current = i;
+    this.bat.soc -= (i * dt) / p.capacity_c;
   }
 
   step() {
     const { mj, m, d, cfg } = this;
     const n = cfg.joints.length;
-    if (cfg.swim || cfg.fly) {
-      const f = cfg.fly ? this.flyForces() : this.swimForces();
+    if (cfg.fly) {
+      const fc = this.flyForces();
+      const f = this.rotorForces(fc);
+      fc.forEach((v, i) => { this.lastTarget[i] = v; d.ctrl[this.act[i]] = f[i]; });
+      mj.mj_step(m, d);
+      this.drain(f, cfg.control_dt);
+      this.k += 1;
+      this.t += cfg.control_dt;
+      this.fallen = this.fallen || this.tiltDeg() > cfg.fall_tilt_deg;
+      return;
+    }
+    if (cfg.swim) {
+      const f = this.swimForces();
       f.forEach((v, i) => { this.lastTarget[i] = v; d.ctrl[this.act[i]] = v; });
       for (let s = 0; s < this.substeps; s++) mj.mj_step(m, d);
       this.k += 1;
@@ -350,6 +400,7 @@ export class WebSim {
       vx: d.qvel[0],
       tilt: this.tiltDeg(),
       fallen: this.fallen,
+      ...(this.bat ? { volts: this.vbat(), soc: this.bat.soc } : {}),
     };
   }
 

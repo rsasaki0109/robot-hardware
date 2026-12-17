@@ -315,7 +315,7 @@ def _underwater_websim(robot, out: Path, res) -> dict:
 def _aerial_websim(robot, out: Path, res) -> dict:
     """Multirotors: the flight controller (``rhw.control.fly``) as data, ported in ``viewer/sim.js``, run every
     physics step. Each command starts on the floor, takes off and hovers for ``takeoff_s`` (``fly.fly_run``)."""
-    from ..control.fly import COMMANDS, TAKEOFF_S, make_controller
+    from ..control.fly import COMMANDS, TAKEOFF_S, RotorPlant, make_controller
 
     if res is None:
         raise ValueError("aerial websim needs the build result")
@@ -339,8 +339,9 @@ def _aerial_websim(robot, out: Path, res) -> dict:
         command_label="command",
         verb="Fly",
         controller_label="position/heading hold (stands in for a pilot)",
-        note="Same scene.xml and controller as <code>rhw.control.fly</code> (still air, ideal sensors, thrust ~ "
-        "command squared, no ground effect). The real drone is flown by a person with Betaflight; rhw never arms it.",
+        note="Same scene.xml, controller and rotor model as <code>rhw.control.fly</code> (still air, ideal sensors, "
+        "thrust ~ command squared and battery voltage squared, ground effect; the battery model is assumed). The "
+        "real drone is flown by a person with Betaflight; rhw never arms it.",
         fall_tilt_deg=90.0,
         fall_height_m=-1.0,
         fly={
@@ -351,6 +352,7 @@ def _aerial_websim(robot, out: Path, res) -> dict:
                 for _, fx, fy, fr, fz in COMMANDS
             ],
             "hover_z": float(f["hover_z"]),
+            "plant": RotorPlant(robot, res.catalog).to_json(),
             "takeoff_s": TAKEOFF_S,
         },
     )

@@ -554,7 +554,6 @@ def check_flight(res: BuildResult) -> list[CheckResult]:
     hover endurance on one battery. Thrust and current are the catalog's published points through ``rhw.thrust``
     (UNVERIFIED)."""
     from .control.fly import G, make_controller
-    from .thrust import current_at
 
     robot, cat = res.robot, res.catalog
     f = robot.meta["fly"]
@@ -597,26 +596,60 @@ def check_flight(res: BuildResult) -> list[CheckResult]:
             limit=mc,
         )
     )
+    # endurance: hover on the battery model (rhw.battery: open-circuit voltage curve and internal resistance,
+    # ASSUMPTIONS) until 80 % depth of discharge or the cell's minimum voltage under load
+    from .battery import Battery
+    from .control.fly import other_current
+    from .thrust import KGF
+
     e = robot.electrical or {}
-    bat = cat[e.get("battery") or robot.params.get("battery")]
-    ah = bat.get("electrical.capacity_ah")
-    i_rotor = sum(current_at(cat[t.item], h) for t, h in zip(robot.thrusters, hover, strict=True))
-    i_other = sum(
-        cat[ld["item"]].get("electrical.current_typical", 0.0) * ld.get("qty", 1)
-        for r in e.get("rails", {}).values()
-        for ld in r["loads"]
-        if cat[ld["item"]].category != "thruster"
-    )
-    minutes = 0.8 * ah / (i_rotor + i_other) * 60
+    bat_item = cat[e.get("battery") or robot.params.get("battery")]
+    bat = Battery(bat_item)
+    ah = bat_item.get("electrical.capacity_ah")
+    mot = cat[robot.thrusters[0].item]
+    eff, v_ref = mot.get("performance.efficiency_g_per_w"), mot.get("performance.voltage")
+    i_other = other_current(robot, cat)
+    p_hover = float(np.sum(hover)) / KGF * 1e3 / eff
+    t, dt, reason = 0.0, 1.0, "80 % of the capacity"
+    v0, i0 = bat.terminal(p_hover, i_other)
+    while bat.soc > 0.2:
+        v, i = bat.terminal(p_hover, i_other)
+        if v < bat.v_min:
+            reason = f"the cell's {bat.v_min:.2f} V minimum under load"
+            break
+        bat.soc -= i * dt / bat.capacity_c
+        t += dt
+    minutes = t / 60
+    v_end, i_end = bat.terminal(p_hover, i_other)
     out.append(
         CheckResult(
             "flight.endurance",
             "pass" if minutes >= f["endurance_min"] else "fail",
-            f"hover {i_rotor + i_other:.1f} A ({i_rotor:.1f} A rotors at the published efficiency, which "
-            f"over-estimates part-throttle current): {minutes:.1f} min to 80 % of {ah * 1e3:.0f} mAh "
-            f"(want >= {f['endurance_min']} min)",
+            f"hover {p_hover:.1f} W of rotor power (published efficiency; it over-estimates part-throttle power): "
+            f"{i0:.1f} A at {v0:.2f} V on a full battery, {i_end:.1f} A at {v_end:.2f} V at the end; {minutes:.1f} min "
+            f"to {reason} of {ah * 1e3:.0f} mAh (want >= {f['endurance_min']} min; battery model ASSUMED)",
             value=round(minutes, 2),
             limit=f["endurance_min"],
+            details={"soc_end": round(bat.soc, 3)},
+        )
+    )
+    # full throttle at the end of that hover: thrust ~ V^2 at the sagging terminal voltage
+    t_ref = float(np.sum(ctl.hi))
+    v = bat.ocv()
+    for _ in range(50):
+        thrust = t_ref * (v / v_ref) ** 2
+        v, _ = bat.terminal(thrust / KGF * 1e3 / eff, i_other)
+    thrust = t_ref * (v / v_ref) ** 2
+    tw_low = thrust / w
+    lim = f["thrust_to_weight_low_min"]
+    out.append(
+        CheckResult(
+            "flight.thrust_low_battery",
+            "pass" if tw_low >= lim else "fail",
+            f"full throttle at the end of the hover: the battery sags to {v:.2f} V, thrust {thrust:.2f} N, "
+            f"thrust/weight {tw_low:.2f} (want >= {lim}; {tw:.2f} at the reference {v_ref} V)",
+            value=round(tw_low, 3),
+            limit=lim,
         )
     )
     return out
@@ -681,6 +714,38 @@ def check_fly(flights: list[dict], robot) -> list[CheckResult]:
                     limit=0.05,
                 )
             )
+    if "land" in by:
+        r = by["land"]
+        vz = r["touchdown_vz"]
+        vmax = f["touchdown_vz_max"]
+        ok = r["touched_floor"] and vz is not None and abs(vz) <= vmax and r["tilt_final_deg"] < 10
+        out.append(
+            CheckResult(
+                "sim.fly.land",
+                "pass" if ok else "fail",
+                (
+                    f"land from {r['z0']:.2f} m through the ground effect: touched down at {abs(vz):.2f} m/s "
+                    f"(want <= {vmax}), {r['tilt_final_deg']:.1f} deg after {r['duration']} s"
+                )
+                if vz is not None
+                else f"land: did not reach the floor in {r['duration']} s",
+                value=None if vz is None else round(abs(vz), 3),
+                limit=vmax,
+            )
+        )
+    if "low_battery" in by:
+        r = by["low_battery"]
+        ok = abs(r["z_error"]) < 0.05 and not r["touched_floor"]
+        out.append(
+            CheckResult(
+                "sim.fly.low_battery",
+                "pass" if ok else "fail",
+                f"up {f['climb']} m from a battery at {100 * f['low_soc']:.0f} %: {r['z_error'] * 100:+.1f} cm from the "
+                f"target after {r['duration']} s, the battery down to {r['voltage_min']:.2f} V",
+                value=round(r["z_error"], 4),
+                limit=0.05,
+            )
+        )
     if "recover" in by:
         r = by["recover"]
         drop = r["z0"] - r["z_min"]
