@@ -195,7 +195,7 @@ export class WebSim {
     const s = cfg.swim, g = s.gains, dt = cfg.control_dt, c = this.swimCmd;
     const R = this.R();
     const roll = Math.atan2(R[7], R[8]);
-    const fx = c.surge * s.surge_max * (c.surge >= 0 ? s.fx_max[1] : s.fx_max[0]);
+    const fx = c.surge * (c.surge >= 0 ? s.surge_max * s.fx_max[1] : (s.surge_max_back ?? s.surge_max) * s.fx_max[0]);
     const ez = c.z - d.qpos[2];
     const izmax = (g.imax * 30.0) / g.iz;
     this.iz = clip(this.iz + ez * dt, -izmax, izmax);

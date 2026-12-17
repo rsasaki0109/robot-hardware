@@ -64,6 +64,11 @@ class U1Geometry:
         self.x0, self.x1 = f["x"]
         self.z0, self.z1 = f["z"]
         self.skid_t = f["skid_thickness"]
+        tl = p.get("tail") or {}
+        self.tail_len = float(tl.get("length", 0.0))  # 0: no tail
+        self.tail_w = float(tl.get("width", 0.0))
+        self.tail_t = float(tl.get("thickness", 4.0))
+        self.tail_overlap = float(tl.get("overlap", 30.0))
         self.wm = f["window_margin"]
         self.pad, self.pad_size = f["pad"], f["pad_size"]
         t = p["thrusters"]
@@ -246,6 +251,34 @@ class U1Geometry:
         # lightening holes between the ballast weights
         for x in (x0 + 28, x1 - 28):
             plate -= Pos(float(x), 0, z0) * Cylinder(10.0, 3 * self.skid_t)
+        if self.tail_len > 0:
+            for x, y in self.tail_screws():
+                plate -= Pos(x, y, z0) * Cylinder(M3_CLEAR / 2, 3 * self.skid_t)
+        return plate
+
+    def tail_box(self) -> tuple[float, float, float, float]:
+        """(x0, x1, z0, z1) of the tail plate: under the skid's rear end, reaching ``tail.length`` behind it."""
+        return self.x0 - self.tail_len, self.x0 + self.tail_overlap, self.z0 - self.tail_t, self.z0
+
+    def tail_screws(self) -> list[tuple[float, float]]:
+        """Through the tail and the skid's rear end (nuts on top), clear of the skid's other holes and the
+        ballast slots."""
+        x = self.x0 + self.tail_overlap / 2
+        return [(x, -40.0), (x, 40.0)]
+
+    def tail(self):
+        """Horizontal tail plate (a pitch stabiliser for forward swimming): a flat plate behind the frame, under
+        the skid's rear end, screwed up through it."""
+        x0, x1, z0, z1 = self.tail_box()
+        plate = Pos((x0 + x1) / 2, 0, (z0 + z1) / 2) * Box(x1 - x0, self.tail_w, z1 - z0)
+        for x, y in self.tail_screws():
+            plate -= Pos(x, y, z0) * Cylinder(M3_CLEAR / 2, 3 * self.tail_t)
+        # rounded trailing corners
+        r = 20.0
+        for sy in (1, -1):
+            cx, cy = x0 + r, sy * (self.tail_w / 2 - r)
+            corner = Pos(x0 + r / 2, sy * (self.tail_w / 2 - r / 2), (z0 + z1) / 2) * Box(r, r, 2 * (z1 - z0))
+            plate -= corner - Pos(cx, cy, (z0 + z1) / 2) * Cylinder(r, 2 * (z1 - z0))
         return plate
 
     def tray(self):
@@ -289,6 +322,17 @@ def build(params: dict, cat: Catalog) -> Robot:
     base.printed.append(
         PrintedPart("skid", "skid", g.skid, mat, hardware={"m3x12_screw": 10}, notes="print flat")
     )
+    if g.tail_len > 0:
+        base.printed.append(
+            PrintedPart(
+                "tail",
+                "tail",
+                g.tail,
+                mat,
+                hardware={"m3x12_screw": 2, "m3_hex_nut": 2},
+                notes="print flat; 2 x M3x12 stainless up through the tail and the skid, nuts on top",
+            )
+        )
     base.printed.append(
         PrintedPart(
             "electronics_tray",
@@ -443,6 +487,16 @@ def build(params: dict, cat: Catalog) -> Robot:
             "skid",
         ),
     ]
+    if g.tail_len > 0:  # the part behind the skid (the overlap is under the skid's own geom)
+        tx0, _, tz0, tz1 = g.tail_box()
+        base.collisions.append(
+            Collision(
+                "box",
+                Pose(np.array([(tx0 + g.x0) / 2, 0, (tz0 + tz1) / 2]) * MM),
+                ((g.x0 - tx0) * MM, g.tail_w * MM, (tz1 - tz0) * MM),
+                "tail",
+            )
+        )
     for side, sy in (("L", 1), ("R", -1)):
         base.collisions.append(
             Collision(
@@ -493,10 +547,11 @@ def build(params: dict, cat: Catalog) -> Robot:
                 "horizontal": ["H_L", "H_R"],
                 "vertical": ["V_L", "V_R"],
                 "surge_max": float(params["swim"]["surge_max"]),
+                "surge_max_back": float(params["swim"].get("surge_max_back", params["swim"]["surge_max"])),
                 **params["swim_test"],
             },
             "body_size_mm": [
-                round(xb + g.dome_ro - xa, 1),
+                round(xb + g.dome_ro - min(xa, g.x0 - g.tail_len), 1),
                 round(2 * (g.y_thr + g.thr_d / 2), 1),
                 round(max(g.z1, g.v_xz[1] + g.thr_len / 2) - g.z0, 1),
             ],

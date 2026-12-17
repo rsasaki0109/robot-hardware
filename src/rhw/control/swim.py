@@ -48,6 +48,9 @@ class SwimController:
     fx_max: tuple[float, float]  # (back, forward) surge force at the limits, N (positive)
     net_buoyancy: float  # N, design value (feed-forward)
     surge_max: float = 1.0  # fraction of fx_max a full surge command asks for (meta.swim.surge_max)
+    surge_max_back: float | None = (
+        None  # the same going backwards (meta.swim.surge_max_back; default surge_max)
+    )
     gains: dict = field(
         default_factory=lambda: {
             "kz": 80.0,  # N/m
@@ -90,7 +93,12 @@ class SwimController:
             (back, fwd),
             net_buoyancy,
             float(robot.meta.get("swim", {}).get("surge_max", 1.0)),
+            robot.meta.get("swim", {}).get("surge_max_back"),
         )
+
+    @property
+    def back_max(self) -> float:
+        return self.surge_max if self.surge_max_back is None else float(self.surge_max_back)
 
     def reset(self) -> None:
         self.iz = 0.0
@@ -102,7 +110,7 @@ class SwimController:
         and ``cmd`` (surge in -1..1, yaw_rate rad/s, z target m)."""
         g = self.gains
         s = cmd["surge"]
-        fx = s * self.surge_max * (self.fx_max[1] if s >= 0 else self.fx_max[0])
+        fx = s * (self.surge_max * self.fx_max[1] if s >= 0 else self.back_max * self.fx_max[0])
         ez = cmd["z"] - obs["z"]
         izmax = g["imax"] * 30.0 / g["iz"]
         self.iz = float(np.clip(self.iz + ez * dt, -izmax, izmax))
@@ -129,6 +137,7 @@ class SwimController:
             "hi": self.hi.tolist(),
             "fx_max": list(self.fx_max),
             "surge_max": self.surge_max,
+            "surge_max_back": self.back_max,
             "net_buoyancy": self.net_buoyancy,
             "gains": self.gains,
         }

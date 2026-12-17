@@ -752,6 +752,7 @@ def check_hydrostatics(res: BuildResult) -> list[CheckResult]:
     fz_max = float(np.sum(ctl.hi[ctl.P[:, 1] > 1e-9]))  # every vertical thruster at its limit
     for axis, wrench in (
         ("surge", np.array([ctl.surge_max * ctl.fx_max[1], 0, 0, 0])),
+        ("back", np.array([-ctl.back_max * ctl.fx_max[0], 0, 0, 0])),
         ("heave", np.array([0, fz_max, 0, 0])),
     ):
         fth = np.clip(ctl.P @ wrench, ctl.lo, ctl.hi)
@@ -764,7 +765,7 @@ def check_hydrostatics(res: BuildResult) -> list[CheckResult]:
         CheckResult(
             "hydro.thrust_tilt",
             "pass" if worst <= 10.0 else "fail",
-            f"static tilt from thrust: surge {tilt['surge']:.1f} deg, full heave {tilt['heave']:.1f} deg (want <= 10)",
+            f"static tilt from thrust: surge {tilt['surge']:.1f} deg, back {tilt['back']:.1f} deg, full heave {tilt['heave']:.1f} deg (want <= 10)",
             value=round(worst, 2),
             limit=10.0,
         )
@@ -797,7 +798,7 @@ def check_swim(swims: list[dict], robot) -> list[CheckResult]:
     out = []
     for mode, sign in (("forward", 1), ("back", -1)):
         r = by[mode]
-        want = s["speed"] * (1.0 if sign > 0 else 0.7)
+        want = s["speed"] if sign > 0 else s.get("speed_back", 0.7 * s["speed"])
         drift = abs(np.degrees(r["yaw_rad"]))
         ok = (
             sign * r["speed_mps"] >= want and drift < 10 and r["max_tilt_deg"] <= 15 and r["z_dev_max"] <= 0.1

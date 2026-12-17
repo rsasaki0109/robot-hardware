@@ -11,13 +11,13 @@
 | Size | 0.47 × 0.37 × 0.24 m over the thrusters (model) |
 | Thrusters | 4 × Blue Robotics T200 with BESC30 ESCs: two horizontal (surge, yaw), two vertical (heave, roll) |
 | Hull | Blue Robotics 4" locking-series enclosure: 400 mm cast acrylic tube, aluminium O-ring flanges, polycarbonate dome at the front, aluminium end cap with 10 M10 holes at the rear |
-| Frame | FDM PETG: two cradle rings, two side plates with the thruster pads, a skid plate. Every part fits a 220 mm build volume |
+| Frame | FDM PETG: two cradle rings, two side plates with the thruster pads, a skid plate, a horizontal tail plate. Every part fits a 220 mm build volume |
 | Trim | 2 blocks of R-3318 buoyancy foam on top of the hull, 7 × 200 g stainless ballast weights on the skid |
 | Compute / sensors | Raspberry Pi 5, BNO085 IMU, Bar02 pressure (depth) sensor on the end cap, PCA9685 PWM board for the ESCs |
 | Power | Blue Robotics 4S 18 Ah Li-ion pack inside the hull, 40 A fuse, XT90 loop key |
 
-Run `rhw build u1` and open `build/u1/report.md` for the current mass, cost, filament and checks. About 6.9 kg and
-$2,600 in parts (catalog prices, December 2026; the thrusters are $960 of it).
+Run `rhw build u1` and open `build/u1/report.md` for the current mass, cost, filament and checks. About 7.0 kg and
+$2,580 in parts (catalog prices, December 2026; the thrusters are $960 of it).
 
 ## Construction
 
@@ -32,6 +32,9 @@ $2,600 in parts (catalog prices, December 2026; the thrusters are $960 of it).
 - Each **thruster** screws to a pad on a side plate with four M3x16 stainless screws into the duct's side mount.
   The pad's face is assumed to meet the duct at its outer radius (check against the T200 drawing). Use a
   counter-rotating propeller on one thruster of each pair so that their reaction torques cancel (`hardware.yaml`).
+- The **tail** is a flat plate under the skid's rear end that reaches 100 mm behind the frame. Two M3x12 stainless
+  screws go up through it and the skid, with nuts on top. It is a pitch stabiliser for swimming forward (see the
+  speed limit below).
 - The **foam blocks** sit across the top of the hull between the cradles. The **ballast weights** sit on the skid.
   Neither one's fixing is designed yet (straps or screws through the parts' own holes).
 
@@ -73,12 +76,18 @@ MuJoCo models the water as still and fresh:
 - drag comes from its ellipsoid fluid model on each collision shape;
 - buoyancy is a force at the centre of buoyancy that fades out as the hull crosses the surface.
 
-**Speed limit.** Pitch is held only by the righting moment, which is small (1.3 N·m/rad). Above about 0.5 m/s the
-hull's pitching moment in the flow is larger, and the model pitches over. Full surge therefore uses 25 % of the allowed
-thrust (`params.yaml: swim.surge_max`). This gives about 0.40 m/s forward with 6° of pitch. At 30 % the pitch is
-already 13°. Fins at the rear or a larger BG would raise the limit.
+**Speed limit and the tail.** Pitch is not actuated. The hydrostatic righting moment is small (1.3 N·m/rad), and
+the hull's pitching moment in the flow grows with speed. Without the tail the model pitched over above about
+0.4 m/s, and full surge had to stay at 25 % of the allowed thrust. The horizontal tail behind the frame turns into
+the flow like a weathervane. With it, full forward surge uses 80 % of the allowed thrust (`params.yaml:
+swim.surge_max`) and gives about 0.70 m/s with 3° of pitch. 100 % still holds (0.79 m/s). Going backwards the tail
+leads and destabilises, so reverse is capped at 30 % (`swim.surge_max_back`, 0.37 m/s); 40 % still holds in the
+simulation. The tail's length was chosen by sweeping it in the simulation: at 60 mm the model still pitches over
+going forward, and at 120 mm and longer it pitches over going backwards. 100 mm has margin on both sides. These are
+MuJoCo's approximate fluid forces, not measurements: try the speed limits in a pool, gently.
 
-The design rules swim the MuJoCo model (`sim.swim.*`): forward and back, a turn at 0.5 rad/s, ±0.2 m depth steps,
+The design rules swim the MuJoCo model (`sim.swim.*`): forward (at least 0.6 m/s) and back (0.3 m/s), a turn at
+0.5 rad/s, ±0.2 m depth steps,
 a 10 s hover, and righting from 90° of roll. In the browser viewer (`make serve`, robot "U1 · ROV") the same
 controller runs in JavaScript (`viewer/sim.js`, compared with Python in `tests/test_underwater.py`).
 

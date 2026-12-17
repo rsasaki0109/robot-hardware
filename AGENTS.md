@@ -124,8 +124,8 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
 - `robots/u1/` is an underwater ROV: one rigid body (no joints) with four thrusters (`model.Thruster`, `Robot.thrusters`).
   `rhw.hydro` sums displacement (sealed hull from `meta.underwater.hull`, printed plastic, parts' published
   `mass_in_water`); MJCF adds MuJoCo's ellipsoid fluid drag and a buoyancy actuator. Checks `hydro.*`, `geom.parts`,
-  `thruster.flow.*`, `sim.swim.*` (`rhw.control.swim`, ported in `viewer/sim.js`). Surge is capped by `swim.surge_max`
-  (pitch is passive). Watertightness cannot be simulated. No tether, PWM driver or runtime yet.
+  `thruster.flow.*`, `sim.swim.*` (`rhw.control.swim`, ported in `viewer/sim.js`). Surge is capped by `swim.surge_max` and
+  `swim.surge_max_back` (pitch is passive; the printed `tail` plate stabilises it going forward). Watertightness cannot be simulated. No tether, PWM driver or runtime yet.
 - `robots/f1/` is a 1S indoor quadcopter (whoop): one printed ducted frame, four rotors (`Thruster.spin`, the propeller's
   drag torque in the MJCF gear; `rhw.thrust` turns the motor's one published point into thrust ~ command^2). `meta.aerial`
   sets still air. Checks `flight.*` (thrust/weight, hover throttle, 100 g class, endurance), `geom.parts`,

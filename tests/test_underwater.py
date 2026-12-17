@@ -120,7 +120,7 @@ def test_report_swims_and_passes(u1_build):
         assert status[f"sim.swim.{k}"] == "pass"
     assert status["geom.parts"] == "pass"
     assert all(status[f"thruster.flow.{n}"] == "pass" for n in ("H_L", "H_R", "V_L", "V_R"))
-    assert rep["metrics"]["dof"] == 0 and rep["metrics"]["swim_speed_mps"] >= 0.3
+    assert rep["metrics"]["dof"] == 0 and rep["metrics"]["swim_speed_mps"] >= 0.6
     robot_json = json.loads((out / "robot.json").read_text())
     assert robot_json["kind"] == "ROV" and robot_json["label"].startswith("🤿")
 
@@ -159,6 +159,36 @@ def test_websim_carries_the_controller(u1_build, u1_res):
     assert cfg["vx_labels"] == [c[0] for c in COMMANDS] and len(cfg["swim"]["commands"]) == len(COMMANDS)
     np.testing.assert_allclose(cfg["swim"]["P"], ctl.P, atol=1e-8)
     assert cfg["swim"]["surge_max"] == ctl.surge_max < 1.0
+    assert cfg["swim"]["surge_max_back"] == ctl.back_max < ctl.surge_max  # the tail leads going backwards
+
+
+def test_back_cap_scales_the_reverse_surge(u1_res):
+    from rhw.control.swim import make_controller
+
+    ctl = make_controller(u1_res)
+    ctl.reset()
+    obs = {"z": 0.6, "zdot": 0.0, "roll": 0.0, "p": 0.0, "r": 0.0}
+    fwd = ctl.wrench(obs, {"surge": 1.0, "yaw_rate": 0.0, "z": 0.6}, 0.02)[0]
+    back = ctl.wrench(obs, {"surge": -1.0, "yaw_rate": 0.0, "z": 0.6}, 0.02)[0]
+    assert fwd == pytest.approx(ctl.surge_max * ctl.fx_max[1])
+    assert back == pytest.approx(-ctl.back_max * ctl.fx_max[0])
+
+
+@pytest.mark.slow
+def test_tail_is_what_keeps_it_level_at_speed(cat, tmp_path):
+    """Without the tail, the same forward thrust pitches the model over (the reason for the part)."""
+    from rhw.build import build_robot
+    from rhw.control.swim import swim_test
+    from rhw.export.mjcf import scene_xml, to_mjcf
+
+    r = load_robot("u1", None, {"tail.length": 0.0}, cat)
+    res = build_robot(r, tmp_path, cat, step=False, assembly_step=False)
+    assert "tail" not in {p.name for p in r.link("base").printed}
+    (tmp_path / "u1.xml").write_text(to_mjcf(res))
+    (tmp_path / "scene.xml").write_text(
+        scene_xml("u1.xml", "u1", water_surface=r.meta["underwater"]["surface_z"])
+    )
+    assert swim_test(tmp_path / "scene.xml", res, "forward")["max_tilt_deg"] > 30
 
 
 NODE_SCRIPT = """

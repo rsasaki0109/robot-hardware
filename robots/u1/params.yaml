@@ -24,12 +24,17 @@ frame:
   window_margin: 14.0           # solid border kept around the side plate windows
   pad: 4.0                      # thruster mount pad: plate 6 + pad 4 + 6 thread = M3x16 (stainless A4)
   pad_size: 34.0
+tail:                     # horizontal plate under the skid's rear end (pitch stabiliser); length 0: none
+  length: 100.0           # behind the skid (sim: 60 pitches over swimming forward, 120+ destabilises backwards)
+  width: 162.0            # the skid's width
+  thickness: 4.0
+  overlap: 30.0           # under the skid (two screws)
 thrusters:
-  horizontal: {x: -95.0, z: -8.0}     # H_L / H_R, axis x, the pair steers by differential thrust
-  vertical: {x: 3.0, z: 90.0}         # V_L / V_R, axis z, above the horizontals' flow
+  horizontal: {x: -97.0, z: -8.0}     # H_L / H_R, axis x, the pair steers by differential thrust
+  vertical: {x: 0.0, z: 90.0}         # V_L / V_R, axis z, above the horizontals' flow; x under the centre of gravity (hydro.thrust_tilt)
   duct_radius: 50.0       # ASSUMPTION: the side mount face sits at the duct's outer radius
 inside:
-  battery_x: 100.0      # battery centre along the hull (sets the centre of gravity)
+  battery_x: 106.0      # battery centre along the hull (sets the centre of gravity)
   tray_x: [-176.0, -20.0]
 ballast:
   item: ballast_200g
@@ -44,11 +49,15 @@ water:
   start_z: 0.6            # m, where the simulation starts
   density: 1000.0         # fresh water (the catalog's "weight in water" figures)
 swim:
-  # fraction of the allowed surge thrust a full forward/back command uses. Pitch is not actuated: faster, the
-  # hull's pitching moment beats the righting moment (sim: 0.30 pitches 13 deg at 0.44 m/s, 0.4 overturns)
-  surge_max: 0.25
+  # fraction of the allowed surge thrust a full forward/back command uses. Pitch is not actuated: the hull's
+  # pitching moment in the flow grows with speed. Without the tail the model pitched over above ~0.4 m/s (0.25 was
+  # the limit); the tail holds it to ~3 deg at full thrust forward. Backwards the tail leads, hence a lower cap
+  # (sim: 0.4 still holds; kept at 0.3 for margin)
+  surge_max: 0.8
+  surge_max_back: 0.3
 swim_test:
-  speed: 0.3              # m/s the forward check must reach (at surge_max)
+  speed: 0.6              # m/s the forward check must reach (at surge_max)
+  speed_back: 0.3         # m/s the back check must reach (at surge_max_back)
   yaw_rate: 0.5           # rad/s turn command
   depth_step: 0.2         # m, up / down commands
 printer:
