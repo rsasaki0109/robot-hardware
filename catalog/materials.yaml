@@ -16,6 +16,14 @@ petg:
   price_per_kg_usd: 22
   color: [0.20, 0.45, 0.85, 1.0]
   process: fdm
+petg_thin:
+  # thin-walled parts (walls of 2 to 3 perimeters, e.g. a whoop frame) print solid: no infill to leave out
+  name: PETG (FDM, thin walls, solid)
+  density: 1270
+  effective_fill: 1.0
+  price_per_kg_usd: 22
+  color: [0.20, 0.45, 0.85, 1.0]
+  process: fdm
 tpu95a:
   name: TPU 95A (FDM)
   density: 1210

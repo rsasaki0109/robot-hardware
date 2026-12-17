@@ -71,10 +71,15 @@ def run(
     results += C.check_actuator_models(res)
     results += C.check_policies(res)
     underwater = bool(robot.meta.get("underwater"))
+    aerial = bool(robot.meta.get("aerial"))
     if underwater:
         results += C.check_hydrostatics(res)
+    if aerial:
+        results += C.check_flight(res)
     if interference:
-        if underwater:  # a rigid vehicle: no joints to sweep; parts against parts and the thrusters' flow
+        if (
+            underwater or aerial
+        ):  # a rigid vehicle: no joints to sweep; parts against parts and the propellers
             results += C.check_parts_overlap(res)
             results += C.check_thruster_flow(res)
         else:
@@ -94,6 +99,13 @@ def run(
             swims = [swim_test(out / "scene.xml", res, mode) for mode in MODES]
             results += C.check_swim(swims, robot)
             walk = {"swim": swims}
+        elif aerial:
+            from .control.fly import MODES as FLY_MODES
+            from .control.fly import fly_test
+
+            flights = [fly_test(out / "scene.xml", res, mode) for mode in FLY_MODES]
+            results += C.check_fly(flights, robot)
+            walk = {"fly": flights}
         elif robot.meta.get("fixed_base"):
             if "hold" in robot.poses:
                 stand = hold_test(model, robot, "hold")
@@ -155,6 +167,14 @@ def run(
                     "turn_rate_rad_s": round(walk["swim"][2]["yaw_rate"], 3),
                 }
                 if walk and "swim" in walk
+                else {}
+            ),
+            **(
+                {
+                    "fly_speed_mps": round(walk["fly"][1]["speed_mps"], 3),
+                    "turn_rate_rad_s": round(walk["fly"][3]["yaw_rate"], 3),
+                }
+                if walk and "fly" in walk
                 else {}
             ),
             **(

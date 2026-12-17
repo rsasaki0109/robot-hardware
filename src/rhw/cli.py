@@ -107,8 +107,9 @@ def cmd_site(a) -> int:
         "crawler": 4,
         "dragon": 5,
         "ROV": 6,
-        "robot": 7,
-        "test stand": 8,
+        "drone": 7,
+        "robot": 8,
+        "test stand": 9,
     }
     robots.sort(key=lambda r: (order.get(r["kind"], 3), "_" in r["name"], r["name"]))
     (site / "robots" / "index.json").write_text(json.dumps(robots, ensure_ascii=False))
@@ -370,6 +371,11 @@ def cmd_run(a) -> int:
     if target.meta.get("snake"):
         raise SystemExit(
             f"{a.robot} is a snake: the runtime runs legged policies only (snake gaits are sim-only)"
+        )
+    if target.meta.get("aerial"):
+        raise SystemExit(
+            f"{a.robot} is a drone: rhw has no runtime for it and never arms it. A person flies it with its "
+            "flight firmware (Betaflight) and a transmitter; see SAFETY.md"
         )
     if "calib" not in target.poses:
         raise SystemExit(

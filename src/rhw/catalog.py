@@ -19,6 +19,7 @@ CATALOG_DIR = REPO_ROOT / "catalog"
 
 CATEGORIES = {
     "actuator",
+    "propeller",
     "compute",
     "electronics",
     "power",

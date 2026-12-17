@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+# Parts for small multirotors. Values are from the manufacturers' product pages (fetched 2026-12-17) unless a
+# field says ESTIMATE, ASSUMPTION or DERIVED. None of them has been measured here (verified: false).
+#
+# Rotor thrust: the motor maker publishes one point (full throttle with one propeller, 1S). The model scales
+# thrust with the square of the command (thrust ~ rpm^2, rpm ~ command: ASSUMPTION) and draws current at the
+# published efficiency (DERIVED; real efficiency is better at part throttle, so this over-estimates current).
+
+motor_1102_18000kv:
+  category: thruster
+  name: BETAFPV 1102 18000KV brushless motor (1S, 1.5 mm shaft, JST-1.25 3-pin)
+  mass: 0.00295
+  dims: [14.0, 14.0, 15.2]      # height published; bell diameter ESTIMATE (11 mm stator, not listed)
+  price: {usd: 10.0, as_of: "2026-12", note: "sold as a set of 4 at $39.99"}
+  sources: ["https://betafpv.com/products/1102-13500kv-brushless-motors"]
+  verified: false
+  geometry:
+    height: 15.2
+    bell_diameter: 14.0         # ESTIMATE
+    shaft_diameter: 1.5
+    shaft_length: 5.0
+    mount: {screws: M1.4, count: 3, circle_diameter: 6.6}
+  electrical: {voltage_max: 4.35}   # "Input voltage: 1S" (LiHV full charge)
+  performance:
+    propeller: gemfan_1635_3
+    max_thrust_g: 40.6          # with GF-1635-3B, 1S
+    efficiency_g_per_w: 2.11    # at that point
+    voltage: 3.7                # ASSUMPTION: the test voltage is not published (1S nominal)
+    kv: 18000
+  sim:
+    time_constant: 0.03         # s, spin-up (ASSUMPTION)
+    torque_ratio: 0.006         # m, propeller drag torque per newton of thrust (ASSUMPTION, typical small prop)
+
+gemfan_1635_3:
+  category: propeller
+  name: Gemfan 1635 40 mm 3-blade whoop propellers, 1.5 mm shaft, PC (set of 2 CW + 2 CCW)
+  mass: 0.000485                # 1.94 g per set of 4
+  price: {usd: 0.63, as_of: "2026-12", note: "$2.50 per set of 4"}
+  sources: ["https://betafpv.com/products/gemfan-40mm-3-blade-propellers-1-5mm-shaft-2"]
+  verified: false
+  geometry: {diameter: 40.0, hub_height: 5.0, blades: 3}   # hub height ESTIMATE
+
+fc_f4_1s_5a_elrs:
+  category: electronics
+  name: BETAFPV F4 1S 5A AIO flight controller (STM32F411, BMI270 IMU, 4-in-1 ESC, serial ELRS 2.4 GHz receiver)
+  mass: 0.00364                 # with motor connectors, without the power cable
+  dims: [30.0, 30.0, 5.0]       # board 30 x 30 published; height ESTIMATE
+  price: {usd: 39.99, as_of: "2026-12"}
+  sources: ["https://betafpv.com/products/f4-1s-5a-aio-brushless-flight-controller-elrs-2-4g"]
+  verified: false
+  geometry: {mount_holes: 26.0}   # square pattern, mm
+  # ESC: 1S, 5 A continuous, 6 A peak for 3 s per motor. voltage_in_max: 1S LiHV full charge (DERIVED from "1S")
+  electrical: {voltage_in_max: 4.35, current_max_continuous: 5.0, current_peak: 6.0, peak_s: 3.0,
+               current_typical: 0.3, current_max: 0.3}   # board's own draw: ESTIMATE
+
+battery_1s_450mah_bt20:
+  category: power
+  name: BETAFPV BT2.0 450 mAh 1S 30C LiHV battery
+  mass: 0.0127
+  dims: [62.0, 15.5, 6.7]
+  price: {usd: 3.75, as_of: "2026-12", note: "sold as a set of 4 at $14.99"}
+  sources: ["https://betafpv.com/products/bt2-0-450mah-1s-30c-battery-4pcs"]
+  verified: false
+  # voltage_nominal 3.8 / voltage_min 3.3: LiHV cell values (ASSUMPTION, not on the page); 30C continuous, 60C burst
+  electrical: {cells: 1, voltage_nominal: 3.8, voltage_max: 4.35, voltage_min: 3.3, capacity_ah: 0.45,
+               c_rating: 30, c_burst: 60}

@@ -39,6 +39,7 @@ export function loadModel(mujoco, files, scene = "scene.xml") {
 
 const elu = (x) => (x > 0 ? x : Math.expm1(x));
 const clip = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
+const G = 9.81; // rhw.control.fly.G
 const wrap = (a) => ((((a + Math.PI) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) - Math.PI;
 
 // numpy-free port of rhw.rl.policy: z = clip((obs - mu) / sd, -5, 5); a = clip(net(z), -1, 1)
@@ -74,7 +75,7 @@ export class WebSim {
     const m = model;
     this.act = cfg.joints.map((n) => m.actuator(n).id);
     // underwater robots command thrusters (actuators without a joint)
-    this.qadr = cfg.swim ? cfg.joints.map(() => -1) : cfg.joints.map((n) => m.jnt_qposadr[m.jnt(n).id]);
+    this.qadr = cfg.swim || cfg.fly ? cfg.joints.map(() => -1) : cfg.joints.map((n) => m.jnt_qposadr[m.jnt(n).id]);
     this.lo = this.act.map((i) => m.actuator_ctrlrange[2 * i]);
     this.hi = this.act.map((i) => m.actuator_ctrlrange[2 * i + 1]);
     // the runtime writes the hardware.yaml torque-limit register; LocomotionEnv trains with it
@@ -142,6 +143,16 @@ export class WebSim {
       this.iz = 0;
       this.ir = 0;
     }
+    if (cfg.fly) {
+      // rhw.control.fly.fly_run: from the floor, take off to hover_z, hover takeoff_s, then the command
+      const [vx, vy, yawRate, dz] = cfg.fly.commands[iv];
+      const z = d.qpos[2] + cfg.fly.hover_z;
+      this.flyHover = { vx: 0, vy: 0, yaw_rate: 0, z };
+      this.flyCmd = { vx, vy, yaw_rate: yawRate, z: z + dz };
+      this.pRef = [d.qpos[0], d.qpos[1]];
+      this.yawRef = this.yaw();
+      this.iz = 0;
+    }
     this.lastTarget = this.act.map((i) => d.ctrl[i]);
     this.lastAction = new Array(cfg.joints.length).fill(0);
     this.qPrev = null;
@@ -202,11 +213,72 @@ export class WebSim {
     });
   }
 
+  // rhw.control.fly.FlyController.step with ideal sensors (rhw.control.fly.observe)
+  flyForces() {
+    const { d, cfg } = this;
+    const s = cfg.fly, g = s.gains, dt = cfg.control_dt;
+    const c = this.k * dt < s.takeoff_s ? this.flyHover : this.flyCmd;
+    const R = this.R(); // row-major: R[3 * i + j]
+    const w = [d.qvel[3], d.qvel[4], d.qvel[5]];
+    const cy = Math.cos(this.yawRef), sy = Math.sin(this.yawRef);
+    const vRef = [cy * c.vx - sy * c.vy, sy * c.vx + cy * c.vy];
+    this.pRef = [this.pRef[0] + vRef[0] * dt, this.pRef[1] + vRef[1] * dt];
+    let e = [this.pRef[0] - d.qpos[0], this.pRef[1] - d.qpos[1]];
+    const en = Math.hypot(e[0], e[1]);
+    if (en > g.pmax) {
+      this.pRef = [d.qpos[0] + e[0] * (g.pmax / en), d.qpos[1] + e[1] * (g.pmax / en)];
+      e = [this.pRef[0] - d.qpos[0], this.pRef[1] - d.qpos[1]];
+    }
+    this.yawRef += c.yaw_rate * dt;
+    const ax = g.kp * e[0] + g.kv * (vRef[0] - d.qvel[0]);
+    const ay = g.kp * e[1] + g.kv * (vRef[1] - d.qvel[1]);
+    const ez = c.z - d.qpos[2];
+    if (Math.abs(ez) < g.iwin) this.iz = clip(this.iz + g.kiz * ez * dt, -g.izmax, g.izmax);
+    const az = g.kpz * ez - g.kvz * d.qvel[2] + this.iz;
+    const F = [s.mass * ax, s.mass * ay, s.mass * Math.max(G + az, 0.2 * G)];
+    const h = Math.hypot(F[0], F[1]), hmax = F[2] * Math.tan(s.tilt_max);
+    if (h > hmax) { F[0] *= hmax / h; F[1] *= hmax / h; }
+    const nF = Math.hypot(F[0], F[1], F[2]);
+    const b3 = F.map((v) => v / nF);
+    const b1c = [Math.cos(this.yawRef), Math.sin(this.yawRef), 0];
+    const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let b2 = cross(b3, b1c);
+    const n2 = Math.hypot(b2[0], b2[1], b2[2]);
+    b2 = b2.map((v) => v / n2);
+    const b1 = cross(b2, b3);
+    const Rd = (i, j) => [b1, b2, b3][j][i];
+    const Rm = (i, j) => R[3 * i + j];
+    // S = Rd^T R - R^T Rd; eR = vee(S) / 2
+    const S = (i, j) => {
+      let a = 0;
+      for (let k = 0; k < 3; k++) a += Rd(k, i) * Rm(k, j) - Rm(k, i) * Rd(k, j);
+      return a;
+    };
+    const eR = [S(2, 1) / 2, S(0, 2) / 2, S(1, 0) / 2];
+    const ew = [w[0], w[1], w[2] - c.yaw_rate];
+    const kR = [g.kR, g.kR, g.kyaw], kw = [g.kw, g.kw, g.kr];
+    const M = [0, 1, 2].map((i) => s.inertia[i] * (-kR[i] * eR[i] - kw[i] * ew[i]));
+    const T = F[0] * Rm(0, 2) + F[1] * Rm(1, 2) + F[2] * Rm(2, 2);
+    // FlyController.mix: yaw scaled down first if a rotor would leave its range
+    const base = s.P.map((row) => row[0] * T + row[1] * M[0] + row[2] * M[1]);
+    const yaw = s.P.map((row) => row[3] * M[2]);
+    let k = 1;
+    base.forEach((b, i) => {
+      const y = yaw[i];
+      if (y > 1e-12 && b + y > s.hi[i]) k = Math.min(k, Math.max(s.hi[i] - b, 0) / y);
+      else if (y < -1e-12 && b + y < s.lo[i]) k = Math.min(k, Math.max(b - s.lo[i], 0) / -y);
+    });
+    return base.map((b, i) => {
+      const f = clip(b + k * yaw[i], s.lo[i], s.hi[i]);
+      return clip(f, this.lastTarget[i] - cfg.max_goal_step, this.lastTarget[i] + cfg.max_goal_step);
+    });
+  }
+
   step() {
     const { mj, m, d, cfg } = this;
     const n = cfg.joints.length;
-    if (cfg.swim) {
-      const f = this.swimForces();
+    if (cfg.swim || cfg.fly) {
+      const f = cfg.fly ? this.flyForces() : this.swimForces();
       f.forEach((v, i) => { this.lastTarget[i] = v; d.ctrl[this.act[i]] = v; });
       for (let s = 0; s < this.substeps; s++) mj.mj_step(m, d);
       this.k += 1;

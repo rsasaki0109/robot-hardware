@@ -70,3 +70,17 @@ m12x80_bolt:
   price: {usd: 0.60, as_of: "2026-12"}
   sources: ["generic hardware store"]
   verified: false
+m1_4x3_screw:
+  category: fastener
+  name: M1.4 x 3 pan head screw (micro motor mount)
+  mass: 0.00004
+  price: {usd: 0.03, as_of: "2026-12"}
+  sources: ["generic"]
+  verified: false
+m1_4x5_self_tapping:
+  category: fastener
+  name: M1.4 x 5 self-tapping pan head screw (plastic)
+  mass: 0.00005
+  price: {usd: 0.03, as_of: "2026-12"}
+  sources: ["generic"]
+  verified: false

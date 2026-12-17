@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+# F1 design parameters (millimetres). Edit here, then `rhw build f1`.
+name: f1
+title: "F1: small indoor quadcopter (1S whoop, 76 mm, ducted 40 mm propellers)"
+status: UNVERIFIED  # nothing has been built or flown. Read SAFETY.md (drones) before building one
+material: petg_thin
+clearance: 0.5
+motor: motor_1102_18000kv
+fc: fc_f4_1s_5a_elrs
+battery: battery_1s_450mah_bt20
+frame:
+  wheelbase: 76.0          # motor to motor across the diagonal (the turned flight controller's edges clear the ducts)
+  plate_thickness: 2.0
+  hub: 34.0                # square plate under the flight controller
+  arm_width: 6.0
+  spoke_width: 4.0         # second spoke across each duct (motor mount support)
+  mount_radius: 6.5        # motor mount disc
+  duct_wall: 0.8           # two 0.4 mm perimeters
+  tip_clearance: 1.0       # propeller tip to duct wall (radial)
+  duct_above: 2.0          # duct top above the propeller disc's top
+  standoff: 3.0            # flight controller posts above the plate
+  rail_wall: 1.2           # battery rails under the plate
+flight:
+  thrust_to_weight_min: 2.0     # at the commanded thrust limit (hardware.yaml safety.thrust_limit)
+  hover_throttle_max: 0.5       # hover thrust per motor as a fraction of its allowed thrust
+  mass_class_kg: 0.1            # Japan: aircraft under 100 g are not "unmanned aircraft" (registration) - CHECK local law
+  endurance_min: 3.0            # minutes of hover on one battery, to 80 % depth of discharge
+fly_test:
+  start_z: 0.0                  # m above the floor's resting height (on the floor)
+  hover_z: 1.0                  # m, take-off target
+  speed: 1.0                    # m/s, forward command
+  yaw_rate: 1.5                 # rad/s, turn command
+  climb: 0.5                    # m, up/down step
+  tilt_max_deg: 25.0            # the controller's tilt limit
+printer:
+  bed: [220.0, 220.0, 220.0]
+  min_wall: 0.8

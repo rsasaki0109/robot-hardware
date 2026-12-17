@@ -126,6 +126,11 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
   `mass_in_water`); MJCF adds MuJoCo's ellipsoid fluid drag and a buoyancy actuator. Checks `hydro.*`, `geom.parts`,
   `thruster.flow.*`, `sim.swim.*` (`rhw.control.swim`, ported in `viewer/sim.js`). Surge is capped by `swim.surge_max`
   (pitch is passive). Watertightness cannot be simulated. No tether, PWM driver or runtime yet.
+- `robots/f1/` is a 1S indoor quadcopter (whoop): one printed ducted frame, four rotors (`Thruster.spin`, the propeller's
+  drag torque in the MJCF gear; `rhw.thrust` turns the motor's one published point into thrust ~ command^2). `meta.aerial`
+  sets still air. Checks `flight.*` (thrust/weight, hover throttle, 100 g class, endurance), `geom.parts`,
+  `thruster.flow.*` (propeller disc clear), `sim.fly.*` (`rhw.control.fly`, ported in `viewer/sim.js`). A person flies the
+  real one with Betaflight; rhw has no runtime for it and `rhw run` refuses it. Never arm a drone from an agent.
 - `robots/q1/` is the first robot. `robot.py` may define `checks(res)` for robot-specific rules.
 - `catalog/` holds purchased parts and materials. `docs/` holds research, architecture, ADRs and the roadmap.
 

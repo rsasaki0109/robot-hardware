@@ -96,10 +96,11 @@ jobs:
           rhw check c1
           rhw check d1
           rhw check u1
+          rhw check f1
       - name: Sysid rehearsal on the emulator (calibrate -> excite -> log -> fit)
         run: rhw sysid demo
       - name: Report to job summary
-        run: cat build/q1/report.md build/q1/bom.md build/q1_xl430/report.md build/bench1/report.md build/hm1/report.md build/s1/report.md build/hx1/report.md build/c1/report.md build/d1/report.md build/u1/report.md >> "$GITHUB_STEP_SUMMARY"
+        run: cat build/q1/report.md build/q1/bom.md build/q1_xl430/report.md build/bench1/report.md build/hm1/report.md build/s1/report.md build/hx1/report.md build/c1/report.md build/d1/report.md build/u1/report.md build/f1/report.md >> "$GITHUB_STEP_SUMMARY"
       - run: rhw site
       - uses: actions/upload-artifact@v4
         with:

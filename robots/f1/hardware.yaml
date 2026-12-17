@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+# F1 quadcopter. The flight controller runs Betaflight (its own firmware, flashed and configured by a person with
+# Betaflight Configurator); rhw has no runtime for it and never arms it. A person flies it with an ELRS 2.4 GHz
+# transmitter. The values below are what the simulation assumes; set the same limits in Betaflight by hand.
+firmware: betaflight
+safety:
+  thrust_limit: 1.0        # fraction of full-throttle thrust the simulation's controller may command
+  max_goal_step: 0.1       # N per 2 ms control step per motor (rate limit)
+  tilt_max_deg: 25.0       # angle mode limit (Betaflight: angle_limit). CHECK in the Configurator
+board_alignment_yaw_deg: 45  # the flight controller is mounted turned 45 deg (robot.py): Betaflight align_board_yaw.
+                             # CHECK the sign in the Configurator's 3D view before the first flight (props OFF)
+motors:                    # Betaflight's default "props in" order and directions, seen from above (CHECK with
+  RR: {index: 1, spin: CW}  # the motor direction tab, propellers OFF)
+  FR: {index: 2, spin: CCW}
+  RL: {index: 3, spin: CCW}
+  FL: {index: 4, spin: CW}
+imu:
+  driver: betaflight       # BMI270 on the flight controller, read by Betaflight (rhw does not read it)

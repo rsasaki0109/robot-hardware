@@ -200,7 +200,7 @@ function syncSimPose() {
   const dx = q[0] - controls.target.x, dy = q[1] - controls.target.y;
   controls.target.x += dx; controls.target.y += dy;
   camera.position.x += dx; camera.position.y += dy;
-  if (cfg.swim) {  // a swimming robot moves up and down too
+  if (cfg.swim || cfg.fly) {  // a swimming or flying robot moves up and down too
     const dz = q[2] - controls.target.z;
     controls.target.z += dz; camera.position.z += dz;
   }

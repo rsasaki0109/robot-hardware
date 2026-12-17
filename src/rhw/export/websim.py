@@ -32,7 +32,7 @@ YAW_GRID = (-0.6, -0.3, 0.0, 0.3, 0.6)  # rad/s, the browser's turn commands
 def has_websim(robot) -> bool:
     """A walking, crawling, driving or swimming robot (legs, a biped gait, a snake, tracks or thrusters; a stand
     pose, a floating base) gets the browser simulation."""
-    if robot.meta.get("underwater"):
+    if robot.meta.get("underwater") or robot.meta.get("aerial"):
         return bool(robot.thrusters)
     walking = any(robot.meta.get(k) for k in ("legs", "biped", "snake", "tracked"))
     return walking and not robot.meta.get("fixed_base") and "stand" in robot.poses
@@ -40,12 +40,14 @@ def has_websim(robot) -> bool:
 
 def websim_json(robot, out: Path, res=None) -> dict | None:
     """Write ``websim.json`` (and ``policies/*.json``) into ``out``; None for robots without a walking gait.
-    Underwater robots need the build result ``res`` (hydrostatics for the swim controller)."""
+    Underwater robots and multirotors need the build result ``res`` (mass properties for their controllers)."""
     biped = bool(robot.meta.get("biped"))
     if not has_websim(robot):
         return None
     if robot.meta.get("underwater"):
         return _underwater_websim(robot, out, res)
+    if robot.meta.get("aerial"):
+        return _aerial_websim(robot, out, res)
     if robot.meta.get("snake"):
         return _snake_websim(robot, out)
     if robot.meta.get("tracked"):
@@ -307,4 +309,48 @@ def _underwater_websim(robot, out: Path, res) -> dict:
             "commands": [[fs, fr * s["yaw_rate"], fz * s["depth_step"]] for _, fs, fr, fz in COMMANDS],
         },
         water_surface_z=robot.meta["underwater"]["surface_z"],
+    )
+
+
+def _aerial_websim(robot, out: Path, res) -> dict:
+    """Multirotors: the flight controller (``rhw.control.fly``) as data, ported in ``viewer/sim.js``, run every
+    physics step. Each command starts on the floor, takes off and hovers for ``takeoff_s`` (``fly.fly_run``)."""
+    from ..control.fly import COMMANDS, TAKEOFF_S, make_controller
+
+    if res is None:
+        raise ValueError("aerial websim needs the build result")
+    ctl = make_controller(res)
+    f = robot.meta["fly"]
+    return _command_websim(
+        robot,
+        out,
+        list(ctl.names),
+        [],
+        [c[0] for c in COMMANDS],
+        keyframe="rest",
+        q_nominal=[0.0] * len(ctl.names),
+        torque_limit=1.0,
+        max_goal_step=ctl.max_step,
+        settle_s=0.0,
+        tick=None,
+        period=0.002,
+        control_dt=0.002,
+        amp_ramp_s=0.0,
+        command_label="command",
+        verb="Fly",
+        controller_label="position/heading hold (stands in for a pilot)",
+        note="Same scene.xml and controller as <code>rhw.control.fly</code> (still air, ideal sensors, thrust ~ "
+        "command squared, no ground effect). The real drone is flown by a person with Betaflight; rhw never arms it.",
+        fall_tilt_deg=90.0,
+        fall_height_m=-1.0,
+        fly={
+            **ctl.to_json(),
+            # (forward m/s, left m/s, yaw rate rad/s, altitude change m) in the heading frame
+            "commands": [
+                [fx * f["speed"], fy * f["speed"], fr * f["yaw_rate"], fz * f["climb"]]
+                for _, fx, fy, fr, fz in COMMANDS
+            ],
+            "hover_z": float(f["hover_z"]),
+            "takeoff_s": TAKEOFF_S,
+        },
     )

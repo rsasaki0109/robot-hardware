@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+# Electrical architecture as data. Checked by `rhw check` (power budget, voltage compatibility) and rendered as a
+# diagram (build/f1/electrical.mmd). The flight controller carries the four ESCs (AIO board).
+battery: battery_1s_450mah_bt20
+rails:
+  vbat:
+    source: battery
+    protection: []
+    # A whoop has no fuse or switch: a fuse rated for the motors' bursts protects nothing at 1S, and the BT2.0
+    # plug is the disconnect. Unplug the battery before touching the propellers; never leave it plugged in unattended.
+    protection_waiver: "1S whoop: the BT2.0 plug is the disconnect; no fuse (see SAFETY.md)"
+    loads:
+      # duty: typical thrust as a fraction of the motor's full thrust (hover ~ 0.3, ESTIMATE); peak: all four full
+      - {item: motor_1102_18000kv, qty: 4, esc: fc_f4_1s_5a_elrs, duty: 0.35}
+      - {item: fc_f4_1s_5a_elrs, qty: 1}
+buses:
+  dshot: {type: "DShot300, 4 motors (on board)", master: fc_f4_1s_5a_elrs, devices: [motor_1102_18000kv]}
+  rc: {type: "ExpressLRS 2.4 GHz (on board receiver)", master: fc_f4_1s_5a_elrs, devices: []}

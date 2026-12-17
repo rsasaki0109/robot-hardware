@@ -46,14 +46,18 @@ class PurchasedPart:
 
 @dataclass
 class Thruster:
-    """A propeller thruster fixed to a link. ``pose`` (metres, link frame) is the thruster's centre; a positive
-    command pushes the vehicle along the pose's +z axis. Its mass, BOM line and visual are a PurchasedPart of the
-    same link; this only adds the force (MJCF: a site and a force actuator, in newtons)."""
+    """A propeller thruster or rotor fixed to a link. ``pose`` (metres, link frame) is the thruster's centre (a
+    rotor's: the propeller disc's centre); a positive command pushes the vehicle along the pose's +z axis. Its mass,
+    BOM line and visual are PurchasedParts of the same link; this only adds the force (MJCF: a site and a force
+    actuator, in newtons). ``spin`` +1 / -1: the propeller turns counter-clockwise / clockwise about +z, and its drag
+    torque turns the vehicle the other way (``sim.torque_ratio`` of the item, N m per N); 0: not modelled."""
 
     name: str
     link: str
     pose: Pose
     item: str  # catalog id (category thruster)
+    spin: int = 0
+    own: tuple[str, ...] = ()  # labels of the parts that make up this thruster (default: its name)
 
 
 @dataclass

@@ -31,9 +31,13 @@ def to_mjcf(res: BuildResult, meshdir: str = "meshes", timestep: float = 0.002) 
     )
     ET.SubElement(m, "compiler", angle="radian", meshdir=meshdir, autolimits="true")
     uw = robot.meta.get("underwater")
+    air = robot.meta.get("aerial")
+    vehicle = bool(uw or air)  # a free rigid vehicle placed at base_pos, no standing pose
     opt = {"timestep": fmt(timestep), "integrator": "implicitfast"}
     if uw:  # still water: MuJoCo's ellipsoid fluid model on every collision geom gives drag (no buoyancy)
         opt.update(density=fmt(uw.get("water_density", 1000.0)), viscosity=fmt(uw.get("viscosity", 0.0009)))
+    elif air:  # still air, same drag model (small at whoop speeds)
+        opt.update(density=fmt(air.get("air_density", 1.2)), viscosity=fmt(air.get("viscosity", 1.8e-5)))
     ET.SubElement(m, "option", opt)
 
     default = ET.SubElement(m, "default")
@@ -71,7 +75,7 @@ def to_mjcf(res: BuildResult, meshdir: str = "meshes", timestep: float = 0.002) 
     world = ET.SubElement(m, "worldbody")
     fixed = bool(robot.meta.get("fixed_base"))
     base_pos = np.asarray(robot.meta.get("base_pos", [0.0, 0.0, 0.3]), float)
-    z0 = standing_height(robot) if "stand" in robot.poses and not uw else float(base_pos[2])
+    z0 = standing_height(robot) if "stand" in robot.poses and not vehicle else float(base_pos[2])
     hs = None
     if uw:
         from ..hydro import hydrostatics
@@ -123,7 +127,7 @@ def to_mjcf(res: BuildResult, meshdir: str = "meshes", timestep: float = 0.002) 
                 attrs.update(type="cylinder", size=fmt([c.size[0], c.size[1] / 2]))
             if c.friction is not None:
                 attrs["friction"] = fmt([c.friction, 0.02, 0.001])
-            if uw:
+            if vehicle:
                 attrs["fluidshape"] = "ellipsoid"
             ET.SubElement(b, "geom", attrs)
         for name, p in lk.sites.items():
@@ -147,7 +151,7 @@ def to_mjcf(res: BuildResult, meshdir: str = "meshes", timestep: float = 0.002) 
         for j in robot.children(link_name):
             add_body(b, j.child, j.origin, j)
 
-    root_pose = Pose(base_pos) if fixed or uw else Pose(np.array([0, 0, z0 + 0.002]))
+    root_pose = Pose(base_pos) if fixed or vehicle else Pose(np.array([0, 0, z0 + 0.002]))
     if uw:  # the buoyancy actuator's reference: world-aligned, on the water surface
         ET.SubElement(
             world, "site", name="water_surface", pos=fmt([0, 0, uw["surface_z"]]), size="0.01", group="4"
@@ -186,9 +190,11 @@ def to_mjcf(res: BuildResult, meshdir: str = "meshes", timestep: float = 0.002) 
                 "position",
                 {"class": j.actuator, "name": j.name, "joint": j.name, "ctrlrange": fmt([j.lower, j.upper])},
             )
-    for t in robot.thrusters:  # force along the site's z in newtons, first-order spin-up
+    for (
+        t
+    ) in robot.thrusters:  # force along the site's z in newtons, first-order spin-up, propeller drag torque
         it = cat[t.item]
-        from ..hydro import max_thrust
+        from ..thrust import max_thrust
 
         fwd, rev = max_thrust(it)
         ET.SubElement(
@@ -197,7 +203,7 @@ def to_mjcf(res: BuildResult, meshdir: str = "meshes", timestep: float = 0.002) 
             {
                 "name": t.name,
                 "site": f"thruster_{t.name}",
-                "gear": "0 0 1 0 0 0",
+                "gear": fmt([0, 0, 1, 0, 0, -t.spin * it.get("sim.torque_ratio", 0.0)]),
                 "ctrlrange": fmt([-rev, fwd]),
                 "forcerange": fmt([-rev, fwd]),
                 "dyntype": "filterexact",
@@ -239,7 +245,7 @@ def to_mjcf(res: BuildResult, meshdir: str = "meshes", timestep: float = 0.002) 
         qj = [q.get(j.name, 0.0) for j in joints]
         if fixed:
             qpos = qj
-        elif uw:
+        elif vehicle:
             qpos = [*map(float, base_pos), 1, 0, 0, 0] + qj
         else:
             z = standing_height(robot, pname) + 0.002 if pname == "stand" else z0 + 0.05

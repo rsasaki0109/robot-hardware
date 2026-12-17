@@ -274,6 +274,8 @@ def check_power(res: BuildResult) -> list[CheckResult]:
     vmax = bat.get("electrical.voltage_max")
     ah, c = bat.get("electrical.capacity_ah"), bat.get("electrical.c_rating")
     i_bat_max = ah * c if ah and c else bat.get("electrical.current_max")
+    c_burst = bat.get("electrical.c_burst")
+    i_bat_burst = ah * c_burst if ah and c_burst else i_bat_max  # short bursts (e.g. a drone's full throttle)
     rail_currents: dict[str, tuple[float, float]] = {}
     # downstream (regulated) rails first, so their load can be reflected onto the battery rail
     order = sorted(e["rails"].items(), key=lambda kv: kv[1]["source"] == "battery")
@@ -311,7 +313,7 @@ def check_power(res: BuildResult) -> list[CheckResult]:
             elif it.category == "thruster":
                 # current at the thrust the runtime may command (hardware.yaml safety.thrust_limit times full
                 # throttle, the larger of forward and reverse) as the peak; ``duty`` of that thrust as typical
-                from .hydro import current_at, max_thrust
+                from .thrust import current_at, max_thrust
 
                 lim = float(res.robot.meta.get("hardware", {}).get("safety", {}).get("thrust_limit", 1.0))
                 fwd, rev = max_thrust(it)
@@ -333,13 +335,23 @@ def check_power(res: BuildResult) -> list[CheckResult]:
                             limit=evl,
                         )
                     )
-                    full = it.get("electrical.current_max")
+                    full = it.get("electrical.current_max") or round(current_at(it, fwd), 2)
                     e_cont = e_it.get("electrical.current_max_continuous")
+                    e_peak = e_it.get("electrical.current_peak")
+                    # above continuous but within the ESC's published peak: only bursts of its peak_s are allowed
+                    burst = e_peak is not None and e_cont < full <= e_peak
                     out.append(
                         CheckResult(
                             f"elec.{rail_name}.{esc}.current",
-                            "pass" if full <= e_cont else "fail",
-                            f"thruster full throttle {full} A vs ESC continuous {e_cont} A (catalog values)",
+                            "pass" if full <= e_cont else ("warn" if burst else "fail"),
+                            f"thruster full throttle {full} A vs ESC continuous {e_cont} A"
+                            + (
+                                f", peak {e_peak} A for {e_it.get('electrical.peak_s')} s: full throttle "
+                                "only in short bursts"
+                                if burst
+                                else ""
+                            )
+                            + " (catalog values)",
                             value=full,
                             limit=e_cont,
                         )
@@ -357,14 +369,19 @@ def check_power(res: BuildResult) -> list[CheckResult]:
             fuse = min((cat[p].get("electrical.rating") for p in rail.get("protection", [])), default=None)
             # thrusters: every one at the commanded thrust limit is ordinary use (full stick), so the peak must hold
             thr = any(cat[ld["item"]].category == "thruster" for ld in rail["loads"])
-            i_need = i_peak if thr else i_total
-            status = "pass" if i_need <= min(i_bat_max, fuse or i_bat_max) else "fail"
+            # (the peak within the battery's published burst rating, the typical load within its continuous one)
+            if thr:
+                ok = i_peak <= min(i_bat_burst, fuse or i_bat_burst) and i_total <= i_bat_max
+            else:
+                ok = i_total <= min(i_bat_max, fuse or i_bat_max)
+            status = "pass" if ok else "fail"
+            burst_txt = f" ({i_bat_burst:.0f} A burst)" if thr and i_bat_burst != i_bat_max else ""
             out.append(
                 CheckResult(
                     f"elec.{rail_name}.current",
                     status,
                     f"typical {i_total:.1f} A, {'all thrusters at the limit' if thr else 'all-stall'} peak "
-                    f"{i_peak:.1f} A; battery {i_bat_max:.0f} A, "
+                    f"{i_peak:.1f} A; battery {i_bat_max:.0f} A{burst_txt}, "
                     f"fuse {fuse} A",
                     value=round(i_total, 2),
                     limit=fuse,
@@ -403,8 +420,19 @@ def check_power(res: BuildResult) -> list[CheckResult]:
                     limit=imax,
                 )
             )
-    if not any(cat[p].category == "power" for p in e["rails"].get("vbat", {}).get("protection", [])):
-        out.append(CheckResult("elec.protection", "fail", "battery rail has no fuse/switch"))
+    vbat = e["rails"].get("vbat", {})
+    if not any(cat[p].category == "power" for p in vbat.get("protection", [])):
+        waiver = vbat.get("protection_waiver")
+        # an explicit, written reason (electrical.yaml) turns the failure into a warning that stays in the report
+        out.append(
+            CheckResult(
+                "elec.protection",
+                "warn" if waiver else "fail",
+                f"battery rail has no fuse/switch (waived: {waiver})"
+                if waiver
+                else "battery rail has no fuse/switch",
+            )
+        )
     return out
 
 
@@ -476,20 +504,33 @@ def check_parts_overlap(res: BuildResult, min_volume_mm3: float = 5.0) -> list[C
     ]
 
 
-def check_thruster_flow(res: BuildResult, min_volume_mm3: float = 1.0) -> list[CheckResult]:
-    """Each thruster's propeller disc, swept one thruster length beyond both ends (inflow and jet), must be
-    clear of every other part (frame, hull, other thrusters)."""
+def check_thruster_flow(
+    res: BuildResult, min_volume_mm3: float = 1.0, tip_mm: float = 0.5
+) -> list[CheckResult]:
+    """Propeller clearance. A thruster's propeller disc, swept one thruster length beyond both ends (inflow and
+    jet), must be clear of every other part (frame, hull, other thrusters). A rotor (an item with
+    ``performance.propeller``) must turn freely: its swept disc (propeller diameter + ``tip_mm`` radially, hub
+    height) clear of everything but its own motor and propeller (``Thruster.own``)."""
     from build123d import Cylinder
 
     robot, cat = res.robot, res.catalog
     shapes = _link_shapes(res)
     out = []
     for t in robot.thrusters:
-        g = cat[t.item].get("geometry")
-        col = place(Cylinder(g["propeller_diameter"] / 2, 3 * g["length"]), t.pose)
+        it = cat[t.item]
+        prop = it.get("performance.propeller")
+        if prop:
+            pg = cat[prop].get("geometry")
+            col = place(Cylinder(pg["diameter"] / 2 + tip_mm, pg["hub_height"]), t.pose)
+            what = f"propeller disc ({pg['diameter']:.0f} mm + {tip_mm} mm tip clearance)"
+        else:
+            g = it.get("geometry")
+            col = place(Cylinder(g["propeller_diameter"] / 2, 3 * g["length"]), t.pose)
+            what = f"propeller column ({g['propeller_diameter']:.0f} mm, 3 thruster lengths)"
+        own = set(t.own) or {t.name}
         hits = {}
         for n, s in shapes[t.link]:
-            if n == t.name:
+            if n in own:
                 continue
             v = _overlap_mm3(col, s)
             if v > min_volume_mm3:
@@ -498,11 +539,160 @@ def check_thruster_flow(res: BuildResult, min_volume_mm3: float = 1.0) -> list[C
             CheckResult(
                 f"thruster.flow.{t.name}",
                 "fail" if hits else "pass",
-                f"{t.name}: propeller column ({g['propeller_diameter']:.0f} mm, 3 thruster lengths) "
-                + ("blocked by " + ", ".join(hits) if hits else "clear"),
+                f"{t.name}: {what} " + ("blocked by " + ", ".join(hits) if hits else "clear"),
                 value=len(hits),
                 limit=0,
                 details=hits,
+            )
+        )
+    return out
+
+
+def check_flight(res: BuildResult) -> list[CheckResult]:
+    """Multirotors (``meta.aerial``): thrust-to-weight at the allowed thrust, the busiest rotor's hover thrust
+    (the mixer also balances an off-centre centre of gravity), the mass class (``meta.fly.mass_class_kg``) and the
+    hover endurance on one battery. Thrust and current are the catalog's published points through ``rhw.thrust``
+    (UNVERIFIED)."""
+    from .control.fly import G, make_controller
+    from .thrust import current_at
+
+    robot, cat = res.robot, res.catalog
+    f = robot.meta["fly"]
+    ctl = make_controller(res)
+    w = ctl.mass * G
+    tw = float(np.sum(ctl.hi)) / w
+    out = [
+        CheckResult(
+            "flight.thrust_to_weight",
+            "pass" if tw >= f["thrust_to_weight_min"] else "fail",
+            f"thrust {np.sum(ctl.hi):.2f} N at the allowed limit vs weight {w:.3f} N ({ctl.mass * 1e3:.1f} g): "
+            f"{tw:.2f} (want >= {f['thrust_to_weight_min']})",
+            value=round(tw, 3),
+            limit=f["thrust_to_weight_min"],
+        )
+    ]
+    hover = ctl.P @ np.array([w, 0, 0, 0])
+    frac = hover / ctl.hi
+    worst = float(np.max(frac))
+    lim = f["hover_throttle_max"]
+    out.append(
+        CheckResult(
+            "flight.hover_throttle",
+            "pass" if worst <= lim and np.min(hover) > 0 else ("warn" if worst <= 0.75 else "fail"),
+            f"hover thrust per rotor {', '.join(f'{n} {h:.3f} N' for n, h in zip(ctl.names, hover, strict=True))}; "
+            f"busiest at {100 * worst:.0f} % of its allowed thrust (want <= {100 * lim:.0f} %; the rest is "
+            "for control and climbing)",
+            value=round(worst, 3),
+            limit=lim,
+        )
+    )
+    mc = f["mass_class_kg"]
+    out.append(
+        CheckResult(
+            "flight.mass_class",
+            "pass" if ctl.mass < mc else "fail",
+            f"take-off mass {ctl.mass * 1e3:.1f} g vs the {mc * 1e3:.0f} g design class (CAD and catalog masses; "
+            "weigh the real one: the legal threshold applies to the real aircraft)",
+            value=round(ctl.mass, 4),
+            limit=mc,
+        )
+    )
+    e = robot.electrical or {}
+    bat = cat[e.get("battery") or robot.params.get("battery")]
+    ah = bat.get("electrical.capacity_ah")
+    i_rotor = sum(current_at(cat[t.item], h) for t, h in zip(robot.thrusters, hover, strict=True))
+    i_other = sum(
+        cat[ld["item"]].get("electrical.current_typical", 0.0) * ld.get("qty", 1)
+        for r in e.get("rails", {}).values()
+        for ld in r["loads"]
+        if cat[ld["item"]].category != "thruster"
+    )
+    minutes = 0.8 * ah / (i_rotor + i_other) * 60
+    out.append(
+        CheckResult(
+            "flight.endurance",
+            "pass" if minutes >= f["endurance_min"] else "fail",
+            f"hover {i_rotor + i_other:.1f} A ({i_rotor:.1f} A rotors at the published efficiency, which "
+            f"over-estimates part-throttle current): {minutes:.1f} min to 80 % of {ah * 1e3:.0f} mAh "
+            f"(want >= {f['endurance_min']} min)",
+            value=round(minutes, 2),
+            limit=f["endurance_min"],
+        )
+    )
+    return out
+
+
+def check_fly(flights: list[dict], robot) -> list[CheckResult]:
+    """Multirotors: the simulated flights (``rhw.control.fly.fly_test``) reach and hold the commands."""
+    f = robot.meta["fly"]
+    out = []
+    by = {r["mode"]: r for r in flights}
+    if "takeoff" in by:
+        r = by["takeoff"]
+        ok = abs(r["z_error"]) < 0.05 and r["xy_drift_m"] < 0.15 and r["max_tilt_late_deg"] < 5
+        out.append(
+            CheckResult(
+                "sim.fly.takeoff",
+                "pass" if ok else "fail",
+                f"take-off to {r['z_target']:.2f} m: at {r['z_final']:.3f} m after {r['duration']} s, drift "
+                f"{r['xy_drift_m'] * 100:.1f} cm, tilt {r['max_tilt_late_deg']:.1f} deg in the second half",
+                value=round(r["z_error"], 4),
+                limit=0.05,
+            )
+        )
+    for mode, key, want in (("forward", "speed_mps", f["speed"]), ("side", "side_mps", f["speed"])):
+        if mode in by:
+            r = by[mode]
+            v = r[key]
+            ok = v >= 0.8 * want and r["z_dev_max"] < 0.15 and not r["touched_floor"]
+            out.append(
+                CheckResult(
+                    f"sim.fly.{mode}",
+                    "pass" if ok else "fail",
+                    f"{mode}: {v:.2f} m/s for a {want} m/s command (want >= 80 %), altitude within "
+                    f"{r['z_dev_max'] * 100:.1f} cm, max tilt {r['max_tilt_deg']:.1f} deg",
+                    value=round(v, 3),
+                    limit=0.8 * want,
+                )
+            )
+    if "turn" in by:
+        r = by["turn"]
+        ok = abs(r["yaw_rate"] - f["yaw_rate"]) <= 0.15 * f["yaw_rate"] and r["xy_drift_m"] < 0.2
+        out.append(
+            CheckResult(
+                "sim.fly.turn",
+                "pass" if ok else "fail",
+                f"turn: {r['yaw_rate']:.2f} rad/s for {f['yaw_rate']} rad/s (want within 15 %), drift "
+                f"{r['xy_drift_m'] * 100:.1f} cm",
+                value=round(r["yaw_rate"], 3),
+                limit=f["yaw_rate"],
+            )
+        )
+    for mode in ("up", "down"):
+        if mode in by:
+            r = by[mode]
+            ok = abs(r["z_error"]) < 0.05 and not r["touched_floor"]
+            out.append(
+                CheckResult(
+                    f"sim.fly.{mode}",
+                    "pass" if ok else "fail",
+                    f"{mode} {f['climb']} m: {r['z_error'] * 100:+.1f} cm from the target after {r['duration']} s",
+                    value=round(r["z_error"], 4),
+                    limit=0.05,
+                )
+            )
+    if "recover" in by:
+        r = by["recover"]
+        drop = r["z0"] - r["z_min"]
+        ok = r["tilt_final_deg"] < 5 and drop < 0.3 and not r["touched_floor"]
+        out.append(
+            CheckResult(
+                "sim.fly.recover",
+                "pass" if ok else "fail",
+                f"kicked to 8 rad/s roll rate at hover: max tilt {r['max_tilt_deg']:.0f} deg, level again "
+                f"({r['tilt_final_deg']:.1f} deg) after {r['duration']} s, lost {drop * 100:.1f} cm of altitude",
+                value=round(drop, 4),
+                limit=0.3,
             )
         )
     return out
