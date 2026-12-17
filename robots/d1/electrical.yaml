@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+# Electrical architecture as data. "$actuator" is substituted from params.yaml. Checked by `rhw check` (power budget, voltage compatibility)
+# and rendered as a diagram (build/d1/electrical.mmd).
+battery: lipo_3s_1300
+rails:
+  vbat:
+    source: battery
+    protection: [blade_fuse_15a, power_switch_xt30]
+    loads:
+      - {item: $actuator, qty: 18, duty: 0.2}   # duty: avg fraction of stall current while walking (ESTIMATE, measure!)
+      - {item: buck_5v_5a, qty: 1}
+  v5:
+    source: buck_5v_5a
+    loads:
+      - {item: raspberry_pi_5_4gb, qty: 1}
+      - {item: imu_bno085, qty: 1}
+buses:
+  servo_bus: {type: "half-duplex TTL 1 Mbps", host: raspberry_pi_5_4gb, host_link: USB,
+              master: bus_servo_adapter, devices: [$actuator]}
+  imu: {type: "I2C 400 kHz", master: raspberry_pi_5_4gb, devices: [imu_bno085]}

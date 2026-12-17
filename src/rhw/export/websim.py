@@ -56,7 +56,8 @@ def websim_json(robot, out: Path) -> dict | None:
         model = mujoco.MjModel.from_xml_path(str(out / "scene.xml"))
     gait = make_gait(robot, model, period=cfg.period, step_height=cfg.step_height)
     period, ramp_s = cfg.period, 0.0
-    vx_grid = list(VX_GRID)
+    # a robot can cap the browser's speeds (meta.walk_max_vx: the fastest trot it holds under the torque limit)
+    vx_grid = [v for v in VX_GRID if v <= robot.meta.get("walk_max_vx", VX_GRID[-1]) + 1e-9]
     if biped:  # the tabulated LIPM walk: its own period, speeds and fade-in from the stand pose
         period, ramp_s = gait.period, gait.params.ramp_s
         vx_grid = [round(float(v), 6) for v in gait.vx_grid]

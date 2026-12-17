@@ -117,6 +117,10 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
   `<mimic>`). The belt is modelled as that coupling plus driven proxy rollers on its sloped runs (`Link.proxy_mass`).
   Skid steering is `rhw.control.skid`, checked by `sim.drive.*` (`meta.tracked`). Wheel mode is not in the driver,
   emulator or plugin yet, so no runtime.
+- `robots/d1/` is a dragon: its `robot.py` builds Q1 with Q1's own code (`rhw.robots.robot_module("q1")`, same
+  parameter keys) and adds a neck and a tail of S1 modules on printed mounts on the lid (`meta.dragon`). Q1's
+  rules run as `d1.legs.*`. It trots like Q1 with the neck and tail held, up to `meta.walk_max_vx` (the viewer's
+  speeds stop there). No calibration pose, so no policy or runtime.
 - `robots/q1/` is the first robot. `robot.py` may define `checks(res)` for robot-specific rules.
 - `catalog/` holds purchased parts and materials. `docs/` holds research, architecture, ADRs and the roadmap.
 

@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+# D1 design parameters (millimetres / radians). Edit here, then `rhw build d1`.
+# The body and legs are Q1's (same keys, same geometry code); the neck and tail are S1's servo modules.
+name: d1
+title: "D1: dragon (Q1 quadruped body + 3-DoF snake neck and tail, 18 servos)"
+status: UNVERIFIED  # no physical prototype has been built from this revision yet
+actuator: feetech_sts3215_12v
+material: pla
+foot_material: tpu95a
+clearance: 0.3          # servo pocket clearance per side
+mount_screw_clearance: 2.4  # mm, clearance hole for the M2 screws into the servo case (ASSUMPTION: M2, see catalog)
+body:                   # Q1 chassis
+  hip_x: 100.0
+  hip_y: 38.0
+  height: 50.0
+  wall: 2.4
+  floor: 2.4
+  lid: 3.0
+leg:                    # Q1 legs
+  pitch_offset_y: 35.0
+  bracket_t: 4.0
+  thigh_length: 85.0
+  shank_length: 80.0
+  link_t: 4.0
+  link_width: 16.0
+  foot_radius: 10.0
+limits:
+  roll: [-0.6, 0.6]
+  pitch_front: [-1.6, 0.0]
+  knee_front: [0.0, 2.0]
+  # neck and tail, from the interference sweep (see README). Pitch ranges are [down, up] with up positive.
+  # Wider collides: neck1 down 0.6 (chassis), neck yaw 1.3 with the neck lowered (front legs),
+  # tail down 0.7 with yaw 1.3 (rear thighs)
+  neck1: [-0.4, 1.2]    # the root pitch joint: its module swings down onto the mount flange and the chassis
+  neck_pitch: [-1.5, 1.5]  # the joints between modules (S1: ±1.5 is clear)
+  neck_yaw: [-1.0, 1.0]
+  tail_pitch: [-0.4, 1.0]
+  tail_yaw: [-1.0, 1.0]
+stand:
+  hip_pitch: 0.65
+  foot_splay: 20.0
+  neck_lift: 0.6        # first neck joint raises the neck by this much; the last one levels the head
+  tail_lift: 0.0
+calib:                  # Q1's jig parameters (read by Q1Geometry); D1 has no jig yet
+  hip_pitch: 0.65
+  foot_clearance: 0.3
+  locate_clearance: 0.2
+  print_tolerance: 0.2
+  wall: 3.0
+  max_angle_error_deg: 1.0
+module:                 # S1 servo module (yoke + crossbar + housing of the next servo)
+  pitch: 60.0
+  plate: 2.0
+  side_wall: 2.5
+  crossbar: 4.0
+  yoke_gap: 3.0
+  yoke_arm: 4.0
+  yoke_width: 24.0
+  skin: 48.0
+neck:
+  joints: 3             # pitch, yaw, pitch from the body
+  inset: 5.0            # first neck joint this far behind the chassis front (hip_x)
+head:                   # printed shell on the last neck module (no electronics)
+  length: 64.0
+  width: 44.0
+  height: 40.0
+  snout: [34.0, 32.0, 24.0]  # length, width, height
+  horn: [5.0, 26.0]     # base radius, length
+  wall: 2.0
+tail:
+  joints: 3             # yaw, pitch, yaw from the body
+  inset: 5.0
+  spike: [17.0, 70.0]   # base radius, length
+  wall: 2.0
+mount:
+  flange: 3.0           # plate under each neck/tail mount, screwed to the lid (heat-set inserts in the lid)
+  flange_width: 56.0
+printer:
+  bed: [220.0, 220.0, 220.0]
+  min_wall: 1.2

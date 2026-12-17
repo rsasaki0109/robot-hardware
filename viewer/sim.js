@@ -63,6 +63,8 @@ export function makePolicy(spec) {
   throw new Error(`unknown policy type ${spec.type}`);
 }
 
+const FORCE0 = new WeakMap(); // model -> actuator_forcerange as loaded
+
 export class WebSim {
   constructor(mujoco, model, cfg, policySpec = null) {
     this.mj = mujoco;
@@ -75,7 +77,10 @@ export class WebSim {
     this.lo = this.act.map((i) => m.actuator_ctrlrange[2 * i]);
     this.hi = this.act.map((i) => m.actuator_ctrlrange[2 * i + 1]);
     // the runtime writes the hardware.yaml torque-limit register; LocomotionEnv trains with it
-    for (let i = 0; i < 2 * m.nu; i++) m.actuator_forcerange[i] *= cfg.torque_limit;
+    // (from the model's own ranges, kept once: the viewer builds a new WebSim on the same model at each reset)
+    if (!FORCE0.has(m)) FORCE0.set(m, Float64Array.from(m.actuator_forcerange));
+    const f0 = FORCE0.get(m);
+    for (let i = 0; i < 2 * m.nu; i++) m.actuator_forcerange[i] = f0[i] * cfg.torque_limit;
     this.base = m.body(cfg.base_body || "base").id;
     this.key = m.key(cfg.keyframe).id;
     this.substeps = Math.max(1, Math.round(cfg.control_dt / m.opt.timestep));

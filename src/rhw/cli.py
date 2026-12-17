@@ -105,8 +105,9 @@ def cmd_site(a) -> int:
         "hexapod": 2,
         "snake": 3,
         "crawler": 4,
-        "robot": 5,
-        "test stand": 6,
+        "dragon": 5,
+        "robot": 6,
+        "test stand": 7,
     }
     robots.sort(key=lambda r: (order.get(r["kind"], 3), "_" in r["name"], r["name"]))
     (site / "robots" / "index.json").write_text(json.dumps(robots, ensure_ascii=False))

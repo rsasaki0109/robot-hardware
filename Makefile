@@ -14,6 +14,7 @@ build:            ## regenerate everything for all robots
 	rhw build s1
 	rhw build hx1
 	rhw build c1
+	rhw build d1
 
 check:            ## what CI runs: lint + tests + strict design checks
 	ruff check . && ruff format --check .
@@ -25,6 +26,7 @@ check:            ## what CI runs: lint + tests + strict design checks
 	rhw check s1
 	rhw check hx1
 	rhw check c1
+	rhw check d1
 
 test:
 	pytest -q

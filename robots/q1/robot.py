@@ -147,9 +147,12 @@ class Q1Geometry:
             plate -= Pos(bx, by, z0 + self.lid / 2) * Cylinder(1.7, self.lid + 1)
         for x, y in self.pi_holes_xy():
             plate -= Pos(x, y, z0 + self.lid / 2) * Cylinder(1.35, self.lid + 1)
-        for x in (50, -55):  # cable pass-through
+        for x in self.cable_holes_x():  # cable pass-through
             plate -= Pos(x, 0, z0 + self.lid / 2) * Box(12, 24, self.lid + 1)
         return plate
+
+    def cable_holes_x(self):
+        return (50, -55)
 
     def hip_bracket(self, sx: int, sy: int):
         ht, bt, c, W, L, H, off = self.horn_t, self.bt, self.c, self.W, self.L, self.H, self.off
