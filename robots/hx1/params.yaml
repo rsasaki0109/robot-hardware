@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: CERN-OHL-W-2.0
+# HX1 design parameters (millimetres / radians). Edit here, then `rhw build hx1`.
+name: hx1
+title: "HX1: 18-DoF hexapod (FDM printed, serial bus servos)"
+status: UNVERIFIED  # no physical prototype has been built from this revision yet
+actuator: feetech_sts3215_12v
+material: pla
+foot_material: tpu95a
+clearance: 0.3          # servo pocket clearance per side
+mount_screw_clearance: 2.4  # mm, clearance hole for the M2 screws into the servo case (ASSUMPTION: M2, see catalog)
+body:
+  front_x: 95.0         # x of the front/rear yaw axes
+  front_y: 45.0         # |y| of the front/rear yaw axes
+  mid_y: 60.0           # |y| of the middle yaw axes
+  front_yaw_deg: 45.0   # front legs point 45 deg off the body axis at yaw 0 (rear legs mirrored, middle 90)
+  margin: 14.0          # chassis outline beyond the yaw axes
+  floor: 2.4
+  wall: 2.4
+  deck: 2.4             # top deck: sits on the yaw servos, horns through it
+leg:
+  coxa: 40.0            # yaw axis -> femur (pitch) axis
+  femur: 70.0           # pitch axis -> knee axis
+  tibia: 110.0          # knee axis -> foot centre
+  plate: 4.0            # coxa plate, femur and tibia thickness
+  link_width: 20.0
+  foot_radius: 10.0
+limits:                 # rad; same for every leg. Checked by the interference sweep
+  yaw: [-0.5, 0.5]
+  pitch: [-0.8, 1.2]    # + raises the femur. -1.0 with the knee at -2.2: the foot hits the chassis
+  knee: [-2.2, 0.3]     # - bends the tibia down; 0 = tibia in line with the femur
+stand:
+  femur: 0.35           # femur angle above horizontal in the standing pose; tibias vertical
+walk_test_vx: 0.1       # m/s, the open-loop tripod's speed in the sim walk check
+printer:
+  bed: [220.0, 220.0, 220.0]
+  min_wall: 1.2

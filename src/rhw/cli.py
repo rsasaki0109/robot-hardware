@@ -355,9 +355,14 @@ def cmd_run(a) -> int:
     from .robots import load_robot
     from .runtime import DEFAULT_STRESS, Stress, rehearse, standard_stress
 
-    if load_robot(a.robot).meta.get("snake"):
+    target = load_robot(a.robot)
+    if target.meta.get("snake"):
         raise SystemExit(
             f"{a.robot} is a snake: the runtime runs legged policies only (snake gaits are sim-only)"
+        )
+    if "calib" not in target.poses:
+        raise SystemExit(
+            f"{a.robot} has no calibration pose and jig yet: the runtime starts by seating the robot on one"
         )
     if not a.emulate:
         if not a.ack:

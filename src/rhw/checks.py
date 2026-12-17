@@ -100,7 +100,8 @@ def sweep_joints(robot) -> list:
 
 
 def sweep_poses(robot, n: int = 4) -> list[tuple[str, dict[str, float]]]:
-    """Named poses + each sweep joint at its bounds + a grid over the last two sweep joints."""
+    """Named poses + each sweep joint at its bounds + a grid over the last two sweep joints, or over each
+    pair in ``meta.sweep_grids`` (e.g. neighbouring legs' yaw joints, which can swing into each other)."""
     poses = [(name, dict(q)) for name, q in robot.poses.items()]
     base = robot.poses.get("stand") or next(iter(robot.poses.values()), {})
     sj = sweep_joints(robot)
@@ -109,13 +110,15 @@ def sweep_poses(robot, n: int = 4) -> list[tuple[str, dict[str, float]]]:
             q = dict(base)
             q[j.name] = getattr(j, bound)
             poses.append((f"sweep {j.name}={bound}", q))
-    if len(sj) >= 2:
-        ja, jb = sj[-2], sj[-1]
+    grids = [[robot.joint(a), robot.joint(b)] for a, b in robot.meta.get("sweep_grids", [])]
+    if not grids and len(sj) >= 2:
+        grids = [sj[-2:]]
+    for ja, jb in grids:
         for a, b in itertools.product(np.linspace(ja.lower, ja.upper, n), np.linspace(jb.lower, jb.upper, n)):
             q = dict(base)
             q[ja.name], q[jb.name] = float(a), float(b)
             poses.append((f"sweep {ja.name}={a:.2f} {jb.name}={b:.2f}", q))
-    elif len(sj) == 1:
+    if len(sj) == 1:
         j = sj[0]
         for a in np.linspace(j.lower, j.upper, 3 * n):
             q = dict(base)

@@ -8,7 +8,7 @@ import numpy as np
 
 from .leg3 import Leg3
 
-TROT_OFFSETS = {"FL": 0.0, "RR": 0.0, "FR": 0.5, "RL": 0.5}
+TROT_OFFSETS = {"FL": 0.0, "RR": 0.0, "FR": 0.5, "RL": 0.5}  # quadruped trot; other legs carry ``phase``
 
 
 class TrotGait:
@@ -24,6 +24,8 @@ class TrotGait:
         self.legs = legs
         self.period, self.duty, self.step_height = period, duty, step_height
         self.home = {}
+        # gait phase per leg: a leg's own ``phase`` (hexapod tripod), else the quadruped trot pairs
+        self.offsets = {n: float(getattr(leg, "phase", TROT_OFFSETS.get(n, 0.0))) for n, leg in legs.items()}
         for name, leg in legs.items():
             p = leg.fk([stand_q[j] for j in leg.joints])
             p[2] += body_drop
@@ -38,7 +40,7 @@ class TrotGait:
         for name, home in self.home.items():
             v = np.array([vx - wz * home[1], vy + wz * home[0]])
             stride = v * self.period * self.duty
-            ph = (t / self.period + TROT_OFFSETS.get(name, 0.0)) % 1.0
+            ph = (t / self.period + self.offsets[name]) % 1.0
             p = home.copy()
             if ph < self.duty:  # stance: sweep backwards
                 s = ph / self.duty

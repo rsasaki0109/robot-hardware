@@ -109,6 +109,9 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
 - `robots/s1/` is a 10-DoF snake: one printed module repeated, rolled 90° on even links (joints alternate pitch
   and yaw). Its link bellies (`<link>_belly` geoms) are its floor contacts. Its gaits are `rhw.control.serpenoid`
   (sidewind, roll, vertical; open loop), checked by `sim.crawl.*` (`meta.snake`). No policy, gate or runtime yet.
+- `robots/hx1/` is an 18-DoF hexapod: six identical yaw-pitch-knee legs (`rhw.control.leg3.LegYPK`, chosen by
+  `meta.legs[<leg>]["type"]`), alternating tripods via each leg's `phase` in `TrotGait`. `meta.sweep_grids` adds
+  joint-pair grids to the interference sweep (neighbouring legs' yaws). No calibration pose yet, so no policy or runtime.
 - `robots/q1/` is the first robot. `robot.py` may define `checks(res)` for robot-specific rules.
 - `catalog/` holds purchased parts and materials. `docs/` holds research, architecture, ADRs and the roadmap.
 
