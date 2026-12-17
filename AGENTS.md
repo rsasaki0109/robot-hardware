@@ -111,7 +111,9 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
   (sidewind, roll, vertical; open loop), checked by `sim.crawl.*` (`meta.snake`). No policy, gate or runtime yet.
 - `robots/hx1/` is an 18-DoF hexapod: six identical yaw-pitch-knee legs (`rhw.control.leg3.LegYPK`, chosen by
   `meta.legs[<leg>]["type"]`), alternating tripods via each leg's `phase` in `TrotGait`. `meta.sweep_grids` adds
-  joint-pair grids to the interference sweep (neighbouring legs' yaws). No calibration pose yet, so no policy or runtime.
+  joint-pair grids to the interference sweep (neighbouring legs' yaws). Its calibration jig is a base plate plus six
+  identical bolted arms (`PartError` per arm); `policies/ppo_walk.json` is gated like Q1's (trained with
+  `meta.rl_weights`: speed tracking weighted 2x, recorded in the policy's `env.weights`).
 - `robots/c1/` is a tracked crawler: two STS3215 in wheel mode drive printed sprockets; idler and road wheels are
   passive continuous joints that mimic the sprocket (`Joint.kind`, `Joint.mimic`; MJCF joint equalities, URDF
   `<mimic>`). The belt is modelled as that coupling plus driven proxy rollers on its sloped runs (`Link.proxy_mass`).

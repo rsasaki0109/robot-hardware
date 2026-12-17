@@ -132,6 +132,9 @@ class LocomotionEnv:
         self.d = mujoco.MjData(self.m)
         self.rough = scene_xml.name == "scene_rough.xml"
         self.pushes = Pushes(self.cfg.push_dv)
+        rw = robot.meta.get("rl_weights")  # per-robot reward weights (recorded in the policy's env config)
+        if rw:
+            self.cfg = dataclasses.replace(self.cfg, weights={**self.cfg.weights, **rw})
         self.rand = randomization_for(robot, catalog) if catalog is not None else Randomization()
         m = self.m
         self.act_names = [m.actuator(i).name for i in range(m.nu)]

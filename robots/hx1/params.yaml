@@ -30,6 +30,28 @@ limits:                 # rad; same for every leg. Checked by the interference s
   knee: [-2.2, 0.3]     # - bends the tibia down; 0 = tibia in line with the femur
 stand:
   femur: 0.35           # femur angle above horizontal in the standing pose; tibias vertical
+calib:                  # calibration jig (fixture.calib_jig.* checks, docs/bringup.md). Torque off, the robot sits on
+                        # a base plate: two pedestals under the chassis (pins into floor holes) and six identical
+                        # arms bolted to the plate, one per leg, each ending in a foot socket. The feet span
+                        # ~0.40 x 0.33 m, so no one-piece jig fits a 220 mm bed
+  femur: 0.35           # pose `calib`: yaw 0, femur 0.35 rad up, tibia vertical (the stand pose: well conditioned)
+  pin: [60.0, 0.0]      # (x, y) of the round hole in the chassis floor; the slot is at (-x, -y)
+  pin_d: 5.0
+  plate: 5.0            # base plate thickness
+  plate_half: 108.0     # square base plate, 216 mm
+  pedestal: [50.0, 74.0, 14.0]   # pedestal blocks: |x| range and half width (clear of the yaw-servo screws)
+  arm_lap: [-80.0, -28.0]  # x' range (leg frame) of an arm's tongue in its plate groove: inside the plate for
+                        #   every leg (the legs are not mirrored, so R1's arm line runs closest to the edge)
+  arm_width: 12.0
+  arm_height: 7.0       # with the 5 mm plate: M3 x 12 ends flush with the plate bottom, nut in a counterbore
+  foot_clearance: 0.3   # radial clearance foot ball -> socket (mm)
+  locate_clearance: 0.2 # pins in holes, tongues in grooves, per side (mm)
+  print_tolerance: 0.2  # assumed FDM dimensional error (mm), added to every fit in the error budget
+  wall: 3.0
+  max_angle_error_deg: 3.5  # requirement per joint. NOT Q1's 1 deg: six bolted arms, each with its own fit
+                        #   error over a ~0.13 m lever (see fixture.calib_jig.angle_error). The emulator gate
+                        #   seats every emulated robot with errors up to the per-joint bound, so a gated policy
+                        #   has walked with them
 walk_test_vx: 0.1       # m/s, the open-loop tripod's speed in the sim walk check
 printer:
   bed: [220.0, 220.0, 220.0]
