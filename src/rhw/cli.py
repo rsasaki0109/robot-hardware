@@ -97,7 +97,19 @@ def cmd_site(a) -> int:
                 d, site / "robots" / d.name, ignore=shutil.ignore_patterns("*.step", "ros2", "sweep")
             )
             meta = json.loads((d / "robot.json").read_text())
-            robots.append({"name": d.name, "label": meta.get("label", d.name), "kind": meta.get("kind", "")})
+            bom = d / "bom.json"
+            summary = json.loads(bom.read_text())["summary"] if bom.exists() else {}
+            robots.append(
+                {
+                    "name": d.name,
+                    "label": meta.get("label", d.name),
+                    "kind": meta.get("kind", ""),
+                    "actuated_dof": sum(bool(j.get("actuator")) for j in meta["joints"]),
+                    "total_usd": summary.get("total_usd"),
+                    "total_mass_kg": summary.get("total_mass_kg"),
+                    "print": sorted(f.name for f in (d / "print").glob("*.stl")),
+                }
+            )
     # walking robots first, a design before its variants, the test stand last
     order = {
         "quadruped": 0,

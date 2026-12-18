@@ -27,7 +27,6 @@ grid.rotation.x = Math.PI / 2;
 scene.add(grid);
 
 const loader = new STLLoader();
-const meshCache = new Map();
 let robotRoot = null;
 let joints = {};
 
@@ -44,11 +43,6 @@ if (matchMedia("(pointer: coarse)").matches)
 
 const quat = (q) => new THREE.Quaternion(q[1], q[2], q[3], q[0]); // wxyz -> xyzw
 
-async function loadGeometry(url) {
-  if (!meshCache.has(url)) meshCache.set(url, loader.loadAsync(url));
-  return meshCache.get(url);
-}
-
 function makeMesh(geom, v) {
   const mat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(v.rgba[0], v.rgba[1], v.rgba[2]),
@@ -64,19 +58,28 @@ function makeMesh(geom, v) {
 }
 
 async function buildRobot(base, data) {
+  const parts = [...Object.values(data.links), ...(data.fixtures || [])];
+  const meshes = new Set(parts.flatMap(part => part.visuals.map(v => v.mesh)));
+  const geometry = new Map();
+  const results = await Promise.allSettled([...meshes].map(async path => {
+    geometry.set(path, await loader.loadAsync(`${base}/${path}`));
+    $("loading").textContent = `Loading meshes… ${geometry.size} / ${meshes.size}`;
+  }));
+  const failure = results.find(result => result.status === "rejected");
+  if (failure) throw failure.reason;
   const linkGroups = {};
   for (const [name, link] of Object.entries(data.links)) {
     const g = new THREE.Group();
     g.name = name;
     for (const v of link.visuals) {
-      const geom = await loadGeometry(`${base}/${v.mesh}`);
+      const geom = geometry.get(v.mesh);
       g.add(makeMesh(geom, v));
     }
     linkGroups[name] = g;
   }
   for (const fx of data.fixtures || []) {
     for (const v of fx.visuals) {
-      const m = makeMesh(await loadGeometry(`${base}/${v.mesh}`), v);
+      const m = makeMesh(geometry.get(v.mesh), v);
       m.userData.fixture = fx.name;
       m.visible = false;
       linkGroups[data.root].add(m);
@@ -117,11 +120,9 @@ function applyPose(data, poseName) {
   robotRoot.position.z = -box.min.z;
 }
 
-function fmtUsd(x) { return "$" + x.toFixed(x < 10 ? 2 : 0); }
-
-function renderPanels(base, data, bom, report) {
-  $("title").textContent = data.title;
-  $("status").textContent = data.status === "UNVERIFIED" ? "UNVERIFIED design: not built or tested" : data.status;
+function renderControls(data) {
+  $("pose").hidden = false;
+  $("sliders").hidden = !data.joints.length;
   const pb = $("pose-buttons");
   pb.innerHTML = "";
   for (const p of Object.keys(data.poses)) {
@@ -135,28 +136,10 @@ function renderPanels(base, data, bom, report) {
   for (const j of data.joints) {
     const row = document.createElement("div");
     row.className = "joint";
-    row.innerHTML = `<span>${j.name}</span><input type="range" min="${j.lower}" max="${j.upper}" step="0.01" data-joint="${j.name}"><span>0.00</span>`;
+    row.innerHTML = `<span>${j.name}</span><input aria-label="${j.name} in radians" type="range" min="${j.lower}" max="${j.upper}" step="0.01" data-joint="${j.name}"><span>0.00</span>`;
     row.querySelector("input").oninput = (e) => setJoint(j.name, parseFloat(e.target.value));
     jd.appendChild(row);
   }
-  if (bom) {
-    const s = bom.summary;
-    const cats = Object.entries(s.by_category_usd).map(([k, v]) => `<tr><td>${k}</td><td class="num">${fmtUsd(v)}</td></tr>`).join("");
-    $("cost").innerHTML = `<div class="big">≈ ${fmtUsd(s.total_usd)}</div>
-      <div class="muted">${(s.total_mass_kg * 1000).toFixed(0)} g · filament ${s.filament_g.toFixed(0)} g · print ≈ ${s.print_hours_est.toFixed(0)} h</div>
-      <table>${cats}</table><p class="muted">${s.disclaimer}</p>`;
-    $("bom").innerHTML = `<table><tr><th>Item</th><th class="num">Qty</th><th class="num">Total</th></tr>` +
-      bom.lines.map((l) => `<tr title="${l.source}"><td>${l.name}${l.verified ? "" : " <span class='muted'>(unverified)</span>"}</td><td class="num">${l.qty}</td><td class="num">${fmtUsd(l.total_usd)}</td></tr>`).join("") + "</table>";
-  }
-  if (report) {
-    const s = report.summary;
-    $("checks").innerHTML = `<div>${s.pass} pass · <span class="st-warn">${s.warn} warn</span> · <span class="st-fail">${s.fail} fail</span></div><table>` +
-      report.checks.filter((c) => c.status !== "pass" || !c.id.startsWith("print.")).map((c) =>
-        `<tr><td class="st-${c.status}">${c.status}</td><td><code>${c.id}</code><br><span class="muted">${c.message}</span></td></tr>`).join("") + "</table>";
-  }
-  const files = [`${data.name}.urdf`, `${data.name}.xml`, "scene.xml", "bom.csv", "bom.md", "report.md", "electrical.mmd"];
-  $("downloads").innerHTML = files.map((f) => `<a href="${base}/${f}" download>${f}</a>`).join(" · ") +
-    `<p class="muted">STL for printing: ${base}/print/*.stl · STEP: run <code>rhw build</code> locally.</p>`;
 }
 
 // ------------------------------------------------------------------ in-browser simulation (sim.js)
@@ -175,20 +158,13 @@ function syncFab() {
   b.classList.toggle("running", simState.running);
 }
 
-function disposeSim() {
-  stopSim();
-  if (simState.sim) simState.sim.delete();
-  if (simState.model) simState.model.delete();
-  Object.assign(simState, { cfg: null, model: null, sim: null });
-}
-
-function showSimState(extra = "") {
+function showSimState() {
   const s = simState.sim && simState.sim.state();
   $("sim-state").innerHTML = s
     ? `t ${s.t.toFixed(1)} s · x ${s.x.toFixed(2)} m · y ${s.y.toFixed(2)} m · vx ${s.vx.toFixed(2)} m/s · tilt ${s.tilt.toFixed(1)}°` +
       (s.volts != null ? ` · battery ${s.volts.toFixed(2)} V (${(100 * s.soc).toFixed(0)} %)` : "") +
-      (s.fallen ? ' · <span class="st-fail">fallen</span>' : "") + extra
-    : extra;
+      (s.fallen ? ' · <span class="st-fail">fallen</span>' : "")
+    : "";
 }
 
 function syncSimPose() {
@@ -210,13 +186,20 @@ function syncSimPose() {
 async function resetSim() {
   stopSim();
   const { cfg, base } = simState;
+  const buttons = document.querySelectorAll("#sim-fab button, #sim-section button, #sim-section select");
+  $("loading").setAttribute("aria-busy", "true");
+  buttons.forEach(el => el.disabled = true);
   try {
+    if (typeof WebAssembly === "undefined") {
+      $("loading").textContent = "Simulation unavailable. Enable WebAssembly to run MuJoCo.";
+      return false;
+    }
     if (!mujoco) {
-      showSimState("loading MuJoCo (WebAssembly)…");
+      $("loading").textContent = "Loading MuJoCo (WebAssembly, ~6 MB)…";
       mujoco = await (await import("@mujoco/mujoco")).default();
     }
     if (!simState.model) {
-      showSimState("loading scene…");
+      $("loading").textContent = "Loading simulation scene…";
       const files = await loadSceneFiles(
         async (p) => { const r = await fetch(`${base}/${p}`); if (!r.ok) throw new Error(`${p}: ${r.status}`); return r.text(); },
         async (p) => { const r = await fetch(`${base}/${p}`); if (!r.ok) throw new Error(`${p}: ${r.status}`); return new Uint8Array(await r.arrayBuffer()); },
@@ -224,19 +207,24 @@ async function resetSim() {
       );
       simState.model = loadModel(mujoco, files, cfg.scene);
     }
+    $("loading").textContent = "Preparing controller…";
     const choice = $("sim-ctrl").value;
     const pol = cfg.policies.find((p) => p.name === choice);
     const spec = pol ? await (await fetch(`${base}/${pol.file}`)).json() : null;
+    const sim = new WebSim(mujoco, simState.model, cfg, spec);
     if (simState.sim) simState.sim.delete();
-    simState.sim = new WebSim(mujoco, simState.model, cfg, spec);
+    simState.sim = sim;
     simState.sim.reset(parseFloat($("sim-vx").value), parseFloat($("sim-yaw").value || "0"));
+    $("loading").textContent = "";
     syncSimPose();
     showSimState();
     return true;
   } catch (e) {
-    console.error(e);
-    showSimState(`<span class="st-fail">simulation unavailable: ${e.message || e}</span>`);
+    $("loading").textContent = `Simulation unavailable. Check WebAssembly support and your connection. ${e.message}`;
     return false;
+  } finally {
+    $("loading").removeAttribute("aria-busy");
+    buttons.forEach(el => el.disabled = false);
   }
 }
 
@@ -254,12 +242,8 @@ function stepSim(now) {
   if (sim.fallen) stopSim();
 }
 
-let simNote0 = null;
-let water = null;  // see-through water surface (underwater robots' scene.xml has the same)
 
 async function setupSim(base, simulate) {
-  disposeSim();
-  if (water) { scene.remove(water); water = null; }
   simState.base = base;
   $("sim-fab").hidden = true;
   if (simulate === false) {  // fixed-base robots have no websim.json (robot.json "simulate")
@@ -267,12 +251,12 @@ async function setupSim(base, simulate) {
     return;
   }
   const r = await fetch(`${base}/websim.json`);
-  $("sim-section").style.display = r.ok ? "" : "none";
-  $("sim-fab").hidden = !r.ok;
-  if (!r.ok) return;
+  if (!r.ok) throw new Error("Missing simulation settings");
   const cfg = (simState.cfg = await r.json());
+  $("sim-section").style.display = "";
+  $("sim-fab").hidden = false;
   if (cfg.water_surface_z != null) {
-    water = new THREE.Mesh(new THREE.PlaneGeometry(8, 8), new THREE.MeshStandardMaterial({
+    const water = new THREE.Mesh(new THREE.PlaneGeometry(8, 8), new THREE.MeshStandardMaterial({
       color: 0x3377cc, transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false }));
     water.position.z = cfg.water_surface_z;
     scene.add(water);
@@ -280,8 +264,7 @@ async function setupSim(base, simulate) {
   const ctrl = $("sim-ctrl");
   ctrl.innerHTML = "";
   ctrl.add(new Option(cfg.controller_label || (cfg.ramp_s > 0 || cfg.vx_labels ? "open-loop gait" : "open-loop trot"), ""));
-  simNote0 ??= $("sim-note").innerHTML;  // the walking robots' note, restored when switching back
-  $("sim-note").innerHTML = cfg.note || simNote0;
+  if (cfg.note) $("sim-note").innerHTML = cfg.note;
   $("sim-verb").textContent = (cfg.verb || "walk").toLowerCase();
   for (const p of cfg.policies) {
     const note = p.current_design ? (p.gate_pass ? "gate PASS" : "gate not passed") : "trained on a DIFFERENT design";
@@ -303,7 +286,7 @@ async function setupSim(base, simulate) {
   for (const w of yawGrid) yaw.add(new Option(w === 0 ? "straight" : `${w > 0 ? "left" : "right"} ${Math.abs(w).toFixed(1)}`, String(w)));
   yaw.value = "0";
   $("sim-yaw-label").style.display = yawGrid.length > 1 ? "" : "none";
-  showSimState("");
+  showSimState();
   syncFab();
   $("sim-start").onclick = async () => {
     if (!simState.sim || simState.sim.fallen) { if (!(await resetSim())) return; }
@@ -326,7 +309,7 @@ function frameRobot() {
   if (box.isEmpty()) return;
   const c = box.getCenter(new THREE.Vector3());
   const r = box.getSize(new THREE.Vector3()).length() / 2;
-  const dist = r / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) * 0.9;
+  const dist = r / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) * 0.9 / Math.min(1, camera.aspect);
   const dir = new THREE.Vector3(0.45, -0.45, 0.32).normalize();
   controls.target.copy(c);
   camera.position.copy(c).addScaledVector(dir, dist);
@@ -335,18 +318,11 @@ function frameRobot() {
   camera.updateProjectionMatrix();
 }
 
-async function loadRobot(name) {
-  const base = `robots/${name}`;
-  const data = await (await fetch(`${base}/robot.json`)).json();
-  const [bom, report] = await Promise.all([
-    fetch(`${base}/bom.json`).then((r) => (r.ok ? r.json() : null)),
-    fetch(`${base}/report.json`).then((r) => (r.ok ? r.json() : null)),
-  ]);
-  if (robotRoot) scene.remove(robotRoot);
+export async function loadRobot(base, data) {
+  resize();
   robotRoot = await buildRobot(base, data);
   scene.add(robotRoot);
-  renderPanels(base, data, bom, report);
-  await setupSim(base, data.simulate);
+  renderControls(data);
   applyPose(data, data.poses.stand ? "stand" : Object.keys(data.poses)[0]);
   frameRobot();
   for (const id of ["show-purchased", "show-printed"]) {
@@ -366,25 +342,13 @@ async function loadRobot(name) {
       applyPose(data, on ? fxs[0].pose : (data.poses.stand ? "stand" : Object.keys(data.poses)[0]));
     };
   }
-  document.body.dataset.loaded = name;
+  $("loading").textContent = "";
+  $("overlay").hidden = false;
+  renderer.setAnimationLoop((now) => { stepSim(now); controls.update(); renderer.render(scene, camera); });
+  try {
+    await setupSim(base, data.simulate);
+  } catch {
+    $("loading").textContent = "Simulation settings unavailable. Reload to try again.";
+  }
+  document.body.dataset.loaded = data.name;
 }
-
-async function main() {
-  resize();
-  // index.json: [{name, label, kind}] (older sites: [name])
-  const robots = (await (await fetch("robots/index.json")).json()).map((r) => (typeof r === "string" ? { name: r, label: r } : r));
-  const sel = $("robot-select");
-  for (const r of robots) sel.add(new Option(r.label, r.name));
-  const names = robots.map((r) => r.name);
-  const wanted = new URLSearchParams(location.search).get("robot");
-  // the site lists walking robots first (rhw site)
-  sel.value = names.includes(wanted) ? wanted : names[0];
-  sel.onchange = () => {
-    history.replaceState(null, "", `?robot=${encodeURIComponent(sel.value)}`);
-    loadRobot(sel.value);
-  };
-  await loadRobot(sel.value);
-}
-
-renderer.setAnimationLoop((now) => { stepSim(now); controls.update(); renderer.render(scene, camera); });
-main().catch((e) => { document.body.dataset.error = String(e); console.error(e); });

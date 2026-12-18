@@ -4,7 +4,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>robot-hardware viewer</title>
+  <title>robot-hardware · Open-source robots in 3D</title>
+  <meta name="description" content="Explore open-source robots in 3D, run MuJoCo simulations and download parts lists, design checks and printable files. All designs are unverified.">
+  <meta property="og:title" content="robot-hardware · Open-source robots in 3D">
+  <meta property="og:description" content="Explore unverified Python and YAML robot designs, simulate motion and download build files.">
+  <meta property="og:image" content="https://raw.githubusercontent.com/rsasaki0109/robot-hardware/HEAD/docs/images/q1-viewer.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="robot-hardware · Open-source robots in 3D">
+  <meta name="twitter:description" content="Explore unverified Python and YAML robot designs, simulate motion and download build files.">
+  <meta name="twitter:image" content="https://raw.githubusercontent.com/rsasaki0109/robot-hardware/HEAD/docs/images/q1-viewer.png">
   <link rel="stylesheet" href="style.css">
   <script type="importmap">
     { "imports": {
@@ -16,27 +24,29 @@
 </head>
 <body>
   <header>
-    <strong>robot-hardware</strong>
-    <select id="robot-select" aria-label="robot"></select>
-    <span id="title"></span>
-    <span id="status" class="badge"></span>
+    <h1>robot-hardware</h1>
+    <a id="repo" href="https://github.com/rsasaki0109/robot-hardware">GitHub ↗</a>
+    <p>Open-source hardware as code. Python + YAML generate each robot’s parts, build files and simulation, with automated checks.</p>
+    <div class="badge"><strong>UNVERIFIED</strong> · Nothing has been built or tested on hardware.</div>
   </header>
+  <nav id="robots" aria-label="Choose a robot"></nav>
   <main>
-    <div id="canvas-wrap"><canvas id="c"></canvas>
-      <div id="overlay">drag: rotate · scroll: zoom · right-drag: pan</div>
-      <div id="sim-fab" hidden><button id="fab-play" aria-label="start or stop the simulation">▶ Walk</button><button id="fab-reset" aria-label="reset the simulation">↺</button></div>
+    <div id="canvas-wrap">
+      <canvas id="c" aria-label="Interactive 3D robot"></canvas>
+      <div id="loading" role="status">Loading designs…</div>
+      <div id="overlay" hidden>Drag to rotate · Scroll to zoom · Right-drag to pan</div>
+      <div id="sim-fab" hidden><button id="fab-play">▶ Walk</button><button id="fab-reset" aria-label="reset the simulation">↺</button></div>
     </div>
     <aside>
       <section>
-        <h2>Pose</h2>
-        <div id="pose-buttons"></div>
-        <label><input type="checkbox" id="show-purchased" checked> purchased parts</label>
-        <label><input type="checkbox" id="show-printed" checked> printed parts</label>
-        <label id="fixture-row" style="display:none"><input type="checkbox" id="show-fixture"> <span id="fixture-label">fixture</span></label>
-        <div id="joints"></div>
+        <h2 id="title"></h2>
+        <div id="stats"></div>
+        <div id="summary"></div>
+        <div id="files"></div>
+        <details id="prints" hidden><summary></summary><div></div></details>
       </section>
       <section id="sim-section" style="display:none">
-        <h2>Simulate (MuJoCo in the browser)</h2>
+        <h2>Simulation · MuJoCo</h2>
         <div class="sim-row">
           <label>controller <select id="sim-ctrl"></select></label>
           <label><span id="sim-vx-name">speed</span> <select id="sim-vx"></select> <span id="sim-vx-unit">m/s</span></label>
@@ -48,24 +58,20 @@
           (no randomization, no IMU error, no latency).</span> Loads MuJoCo's WebAssembly build (~6 MB) on first start.
           Simulation of an UNVERIFIED design: it does not show that the hardware will <span id="sim-verb">walk</span>.</p>
       </section>
-      <section>
-        <h2>Cost &amp; mass</h2>
-        <div id="cost"></div>
+      <section id="pose" hidden>
+        <h2>Pose</h2>
+        <div id="pose-buttons"></div>
+        <label><input type="checkbox" id="show-purchased" checked> purchased parts</label>
+        <label><input type="checkbox" id="show-printed" checked> printed parts</label>
+        <label id="fixture-row" style="display:none"><input type="checkbox" id="show-fixture"> <span id="fixture-label">fixture</span></label>
+        <details id="sliders"><summary>Joint angles (rad)</summary><div id="joints"></div></details>
       </section>
-      <section>
-        <h2>Checks</h2>
-        <div id="checks"></div>
-      </section>
-      <section>
-        <h2>Bill of materials</h2>
-        <div id="bom"></div>
-      </section>
-      <section>
-        <h2>Downloads</h2>
-        <div id="downloads"></div>
-      </section>
+      <details><summary>Cost &amp; mass</summary><div id="cost"></div></details>
+      <details><summary>Design checks</summary><div id="checks"></div></details>
+      <details><summary>Bill of materials</summary><div id="bom"></div></details>
+      <details><summary>More downloads</summary><div id="downloads"></div></details>
     </aside>
   </main>
-  <script type="module" src="app.js"></script>
+  <script type="module" src="catalog.js"></script>
 </body>
 </html>
