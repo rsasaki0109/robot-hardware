@@ -29,7 +29,7 @@ from typing import Protocol
 import numpy as np
 
 from .drivers import feetech as ft
-from .runtime import PolicyController, RunResult, ramp, tilt_deg, walk
+from .runtime import PolicyController, RunResult, drive, ramp, tilt_deg, walk
 
 FLOOR_MAX_TILT_DEG = 30.0  # ASSUMPTION: lying on its belly; more = on its side / upside down
 STILL_GYRO_RAD_S = 0.1  # ASSUMPTION: |mean rate| over MEASURE_S, "nobody is moving it"
@@ -428,6 +428,145 @@ def guided_run(
         res.stopped = f"{res.stage}: interrupted by the operator: torque disabled"
     except Exception as e:  # bus or IMU error
         bus.set_torque(False)
+        res.stopped = f"{res.stage}: error: {e}: torque disabled"
+    operator.say(f"bring-up ended at '{res.stage}': {res.stopped}")
+    return res
+
+
+DRIVE_MAX_TILT_DEG = 30.0  # ASSUMPTION: a tracked robot tipping this far is climbing something it should not
+DRIVE_MAX_S = 10.0  # ASSUMPTION: the longest drive a person confirms at once
+DRIVE_DT = 0.02  # s, command period (as the checks' drive_test)
+WHEEL_STOP_S = 0.5
+
+
+def drive_checks(robot, report: dict | None) -> dict:
+    """Hardware drives only a design whose drive checks passed in simulation (there is no learned policy to
+    gate: the commands are the skid-steering ones that `sim.drive.*` verify). ``report``: build/<r>/report.json."""
+    status = {c["id"]: c["status"] for c in (report or {}).get("checks", [])}
+    drive = {k: v for k, v in status.items() if k.startswith("sim.drive.")}
+    return {
+        "report_present": report is not None,
+        "report_is_this_design": bool(report) and report.get("robot") == robot.name,
+        "report_ok": bool(report) and bool(report.get("summary", {}).get("ok")),
+        "sim_drive_checks_pass": bool(drive) and all(v == "pass" for v in drive.values()),
+    }
+
+
+def guided_drive(
+    robot,
+    bus: ft.FeetechBus,
+    imu,
+    clock,
+    operator: Operator,
+    command: str,
+    duration: float,
+    torque_limit: float,
+    ground_truth=None,
+) -> BringupResult:
+    """Guided bring-up of a tracked robot (``meta.tracked``): its sprocket servos run in wheel mode.
+
+    0 preflight  servos answer; IMU reports; battery; the wheel servos (only those) put in wheel mode at speed 0
+                 and read back
+    1 on_floor   on the floor on its tracks, torque off -> level, still
+    2 drive      torque on at the hardware.yaml limit; one skid-steering command (rhw.control.skid.COMMANDS) for
+                 at most DRIVE_MAX_S; tilt stop; low-battery stop
+    3 finish     wheels to 0, torque off
+    No jig: a wheel needs no zero."""
+    from .control import skid
+
+    res = BringupResult()
+    names = [c[0] for c in skid.COMMANDS]
+    if command not in names:
+        raise ValueError(f"command {command!r}: one of {names}")
+    target = skid.command(robot, command)
+
+    def need(cond: bool, name: str, detail: str = "") -> None:
+        res.checks[name] = bool(cond)
+        if not cond:
+            raise _Stop(f"{res.stage}: {name} failed{': ' + detail if detail else ''}")
+
+    def ask(step: str, msg: str) -> None:
+        res.stage = step
+        if not operator.confirm(step, msg):
+            raise _Stop(f"{step}: operator stopped")
+        imu.drain()
+
+    def settle(window_s: float) -> tuple[float, float]:
+        t0, gmax, ws = clock.now(), 0.0, []
+        while clock.now() - t0 < window_s:
+            clock.sleep_until(clock.now() + DRIVE_DT)
+            g, w = imu.read()
+            gmax = max(gmax, tilt_deg(g))
+            ws.append(w)
+        return gmax, float(np.linalg.norm(np.mean(ws, axis=0)))
+
+    bus.set_torque(False)
+    try:
+        need(duration <= DRIVE_MAX_S + 1e-9, "duration_within_limit", f"{duration} s > {DRIVE_MAX_S} s")
+        missing = [n for n, j in bus.joints.items() if not bus.ping(j.id)]
+        need(not missing, "servos_answer", f"no reply from {missing}")
+        imu.read()
+        res.checks["imu_reports"] = True
+        lim = battery_limits(robot)
+        monitor = None
+        if lim:
+            v = bus.read_voltages()
+            lo, hi = min(v.values()), max(v.values())
+            res.measured.update(battery_v_min=lo, battery_v_max=hi)
+            need(hi - lo <= BATTERY_MAX_SPREAD_V, "servo_voltages_agree", f"{lo:.1f}..{hi:.1f} V")
+            need(lo >= lim["start_min"], "battery_charged", f"{lo:.1f} V < {lim['start_min']:.1f} V")
+            need(hi <= lim["servo_max"] + 0.1, "voltage_within_servo_rating", f"{hi:.1f} V")
+            monitor = BatteryMonitor(bus, lim["walk_min"])
+        need(set(bus.wheels) == set(target), "wheels_are_the_sprockets", f"{sorted(bus.wheels)}")
+        modes = bus.set_wheel_mode()
+        need(all(m == ft.MODE_WHEEL for m in modes.values()), "wheel_mode", f"{modes}")
+
+        ask(
+            "on_floor",
+            "Torque is OFF. Put the robot on the floor on its tracks, on a flat open area: clear 2 m around it. "
+            "Keep the battery switch within reach.",
+        )
+        tilt, rate = settle(MEASURE_S)
+        res.measured.update(floor_tilt_deg=round(tilt, 1), floor_gyro_rad_s=round(rate, 3))
+        need(tilt < STAND_MAX_TILT_DEG, "floor_level", f"tilt {tilt:.0f} deg")
+        need(rate < STILL_GYRO_RAD_S, "floor_still", f"{rate:.2f} rad/s")
+
+        speeds = ", ".join(f"{n} {w:+.1f} rad/s" for n, w in target.items())
+        ask(
+            "drive",
+            f"Torque ON at {torque_limit:.0%} of stall; it drives '{command}' for {duration:.0f} s ({speeds}). "
+            f"It stops itself above {DRIVE_MAX_TILT_DEG:.0f} deg of tilt. Hands clear of the tracks.",
+        )
+        bus.set_torque(True, torque_limit)
+        x0 = ground_truth() if ground_truth else None
+        res.walk = drive(
+            bus, imu, clock, target, duration, DRIVE_DT, DRIVE_MAX_TILT_DEG, ground_truth, monitor=monitor
+        )
+        if monitor is not None and monitor.readings:
+            res.measured["battery_v_walking_min"] = min(monitor.readings)
+        if ground_truth:
+            res.x_walk = (tuple(x0), tuple(ground_truth()))
+        if res.walk.stopped != "completed":
+            raise _Stop(f"drive: {res.walk.stopped}")
+
+        res.stage = "finish"
+        clock.sleep_until(clock.now() + WHEEL_STOP_S)  # wheels at 0 (drive stopped them): let it come to rest
+        operator.confirm("finish", "Torque goes OFF now (whatever you answer).")
+        bus.set_torque(False)
+        res.stopped = "completed"
+    except _Stop as e:
+        bus.stop_wheels()
+        bus.set_torque(False)
+        res.stopped = f"{e}: torque disabled"
+    except KeyboardInterrupt:
+        bus.stop_wheels()
+        bus.set_torque(False)
+        res.stopped = f"{res.stage}: interrupted by the operator: torque disabled"
+    except Exception as e:  # bus or IMU error
+        try:
+            bus.stop_wheels()
+        finally:
+            bus.set_torque(False)
         res.stopped = f"{res.stage}: error: {e}: torque disabled"
     operator.say(f"bring-up ended at '{res.stage}': {res.stopped}")
     return res

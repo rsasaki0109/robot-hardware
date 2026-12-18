@@ -51,10 +51,27 @@ cylinders. A step edge that falls between two road wheels stops it, so steps of 
 whatever the ground clearance. How a real printed belt grips, stretches and sheds is not known (friction 0.9 is
 assumed).
 
+## Driving it (emulator; the hardware path is unexecuted)
+
+`rhw drive c1 --command <forward|back|spin left|spin right|arc left|arc right> --emulate [--guided] [--seeds N]` runs
+one skid-steering command through the driver stack: the driver puts the two sprocket servos (and only those) in wheel
+mode (register 33 = 1, read back), writes goal speeds (register 46, sign-magnitude steps/s, clamped to the catalog's
+no-load speed and rate limited) and reads present speed (register 58), on the byte-level emulator with hidden servo
+gains, delay and IMU errors. The guided sequence is: preflight (servos, IMU, battery, wheel mode) -> on the floor,
+torque off (level, still) -> drive for at most 10 s (stops above 30 deg of tilt) -> wheels to 0, torque off.
+
+On the emulator (seed 0, 5 s, torque limit 0.6), forward makes 0.08 m/s of the commanded 0.10 m/s, and a spin makes
+1.07 rad/s of the commanded 1.58 rad/s (the tracks slip). This is not evidence about hardware. There is no learned
+policy, so no gate: on hardware, `rhw drive c1 --i-understand-this-moves-hardware` refuses unless this design's
+`report.json` passes `sim.drive.*`, and a person confirms each step. The mode register is in EEPROM. The driver does not
+touch the lock register (55), and it sets the mode on every run, so it does not rely on the mode being saved; what
+a real servo keeps after a power cycle is not checked.
+Never run the hardware path from an agent.
+
 ## Not done
 
-- Wheel (velocity) mode is not implemented in the servo driver, the bus emulator or the ros2_control plugin. They
-  command positions only. So there is no runtime: `rhw run c1` refuses, and the generated `control.launch.py`
-  offers only `hardware:=mock`.
+- Wheel (velocity) mode is in the servo driver and the bus emulator (`rhw drive c1`, below), but not in the
+  ros2_control plugin, which commands positions only. So the generated `control.launch.py` offers only
+  `hardware:=mock`.
 - Belt tensioning, a belt shape that grips the sprocket (teeth), and the axle retention are not designed.
 - No RL policy or emulator gate.

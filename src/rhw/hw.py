@@ -88,17 +88,34 @@ def open_session(
     hw = robot.meta["hardware"]
     joints, limits = ft.from_hardware_yaml(hw, robot)
     max_step = hw.get("safety", {}).get("max_goal_step", 0.15)
+    wheels = wheel_limits(robot)
     if not emulate:
-        bus = ft.FeetechBus.open(port or hw["port"], hw["baudrate"], joints, limits, max_step)
+        bus = ft.FeetechBus.open(port or hw["port"], hw["baudrate"], joints, limits, max_step, wheels)
         return Session(bus, WallClock(), False)
     from .drivers.emulator import EmulatedPlant, EmulatedPort, SimClock
 
     truth, offset_err = hidden_truth(robot, seed)
     phys = {j.id: ft.JointMap(j.id, j.sign, j.offset + offset_err[n]) for n, j in joints.items()}
     names = {j.id: n for n, j in joints.items()}
-    plant = EmulatedPlant(Path(build_dir) / scene, truth, phys, names, keyframe=keyframe)
+    # hidden speed-loop gain of wheel-mode servos, over the same range as the position gain
+    kv_scale = float(np.random.default_rng(seed + 5).uniform(*PRIOR_UNCERTAINTY["kp"]))
+    plant = EmulatedPlant(
+        Path(build_dir) / scene, truth, phys, names, keyframe=keyframe, wheel_kv_scale=kv_scale
+    )
     plant.battery = emulated_battery(robot, seed)
-    return Session(ft.FeetechBus(EmulatedPort(plant), joints, limits, max_step), SimClock(plant), True, plant)
+    bus = ft.FeetechBus(EmulatedPort(plant), joints, limits, max_step, wheels)
+    return Session(bus, SimClock(plant), True, plant)
+
+
+def wheel_limits(robot) -> dict[str, float]:
+    """Wheel-mode joints and their speed limit (rad/s): the actuator's no-load speed (catalog)."""
+    from .catalog import load_catalog
+
+    wheels = [j for j in robot.joints if j.wheel]
+    if not wheels:
+        return {}
+    cat = load_catalog()
+    return {j.name: float(cat[j.actuator].get("performance.no_load_speed")) for j in wheels}
 
 
 def scan(bus: ft.FeetechBus, ids=range(1, 21)) -> list[int]:

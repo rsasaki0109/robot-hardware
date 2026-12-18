@@ -164,6 +164,57 @@ def walk(
     return res
 
 
+def drive(
+    bus,
+    imu,
+    clock,
+    target: dict[str, float],
+    duration: float,
+    dt: float = 0.02,
+    max_tilt_deg: float = 30.0,
+    ground_truth=None,
+    res: RunResult | None = None,
+    monitor=None,
+) -> RunResult:
+    """Wheel-mode loop (tracked robots): hold the sprocket speeds ``target`` (rad/s; the driver ramps them up at
+    its rate limit) for ``duration`` s, then stop the wheels. Tilt beyond ``max_tilt_deg`` or a ``monitor`` reason
+    stops the wheels and disables torque. Exceptions propagate (the caller disables torque)."""
+    res = res or RunResult()
+    t1 = clock.now()
+    h0 = imu.heading()
+    try:
+        for k in range(int(round(duration / dt))):
+            g, _ = imu.read()
+            tilt = tilt_deg(g)
+            res.max_tilt_deg = max(res.max_tilt_deg, tilt)
+            if tilt > max_tilt_deg:
+                res.stopped = f"tilt {tilt:.0f} deg > {max_tilt_deg:.0f}: torque disabled"
+                break
+            reason = monitor(k) if monitor is not None else None
+            if reason:
+                res.stopped = f"{reason}: torque disabled"
+                break
+            sent = bus.write_speeds(target)
+            w = bus.read_speeds()
+            row = {"t": round(clock.now() - t1, 4), "tilt_deg": round(tilt, 2)}
+            row["heading"] = round(float(wrap(imu.heading() - h0)), 4)
+            if ground_truth is not None:
+                row.update(dict(zip(("x", "y", "z", "yaw"), np.round(ground_truth(), 4))))
+            row.update({f"w_{n}": round(v, 4) for n, v in w.items()})
+            row.update({f"cmd_{n}": round(v, 4) for n, v in sent.items()})
+            res.rows.append(row)
+            res.steps += 1
+            deadline = t1 + (k + 1) * dt
+            if clock.now() > deadline:
+                res.overruns += 1
+            clock.sleep_until(deadline)
+    finally:
+        bus.stop_wheels()
+    if res.stopped != "completed":
+        bus.set_torque(False)
+    return res
+
+
 def run(
     bus,
     imu,
@@ -310,6 +361,65 @@ def rehearse_once(
     if log_dir is not None:
         write_log(Path(log_dir) / f"emulated_seed{seed}.csv", w.rows, {"source": "emulator", **summary})
     return summary
+
+
+def rehearse_drive(
+    robot: Robot,
+    build_dir: Path,
+    command: str,
+    seed: int,
+    duration: float,
+    torque_limit: float | None = None,
+    operator=None,
+) -> dict:
+    """``rhw.bringup.guided_drive`` on one emulated tracked robot (hidden servo gains, delay, IMU errors); an
+    emulated operator puts it on the floor. Reports what it did against what the command asked for."""
+    from .bringup import EmulatedOperator, guided_drive
+    from .control import skid
+    from .drivers import bno08x as bno
+    from .drivers.emulator import EmulatedBno08x
+    from .hw import open_session
+
+    sess = open_session(robot, build_dir, emulate=True, seed=seed, keyframe="stand")
+    cfg = bno.ImuConfig.from_hardware_yaml(robot.meta["hardware"])
+    imu = bno.Bno08x(
+        EmulatedBno08x(sess.plant, robot.root, mount=cfg.mount, seed=seed), sess.clock, cfg.mount, cfg.rate_hz
+    )
+    imu.start()
+    op = (operator or EmulatedOperator)(sess.plant)
+    tl = torque_limit if torque_limit is not None else robot.meta["hardware"]["safety"]["torque_limit"]
+
+    def truth():
+        return np.r_[sess.plant.base_position(robot.root), sess.plant.base_yaw(robot.root)]
+
+    b = guided_drive(robot, sess.bus, imu, sess.clock, op, command, duration, tl, truth)
+    w = b.walk or RunResult(stopped=b.stopped)
+    x0, x1 = b.x_walk or (truth(), truth())
+    c, s = np.cos(x0[3]), np.sin(x0[3])
+    dx, dy = x1[0] - x0[0], x1[1] - x0[1]
+    _, fv, fw = next(cm for cm in skid.COMMANDS if cm[0] == command)
+    t = robot.meta["tracked"]
+    yaw = float(np.unwrap([r["yaw"] for r in w.rows])[-1] - x0[3]) if w.rows else 0.0
+    return {
+        "seed": seed,
+        "command": command,
+        "stopped": "completed" if b.ok else b.stopped,
+        "stage": b.stage,
+        "steps": w.steps,
+        "commanded_mps": round(fv * t["speed"], 3),
+        "commanded_yaw_rate": round(fw * skid.spin_rate(robot), 3),
+        "forward_m": round(float(c * dx + s * dy), 3),
+        "lateral_m": round(float(-s * dx + c * dy), 3),
+        "speed_mps": round(float(c * dx + s * dy) / duration, 3),
+        "yaw_rate": round(yaw / duration, 3),
+        "imu_heading_change_rad": round(float(np.unwrap([r["heading"] for r in w.rows])[-1]), 3)
+        if w.rows
+        else 0.0,
+        "max_tilt_deg": round(w.max_tilt_deg, 1),
+        "torque_limit": tl,
+        "checks": b.checks,
+        "bringup": b.measured,
+    }
 
 
 def _aggregate(runs: list[dict], command_vx: float) -> dict:

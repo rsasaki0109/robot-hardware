@@ -58,6 +58,7 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
 | policy gate on 10 emulated robots (flat + stress runs) | `rhw run q1 <policy.json> --emulate --seeds 10 --baseline [--record]` |
 | turning policy (yaw command) | `rhw rl train q1 --algo ppo --yaw 0.6 ...`, `rhw run q1 <policy.json> --emulate --guided --yaw 0.3` |
 | ros2_control plugin on the emulator (ROS 2 Jazzy, workspace built) | `RHW_ROS2=1 pytest -q tests/test_ros2_control.py` (see `integrations/ros2_control/README.md`) |
+| tracked robot drive (wheel mode) | `rhw drive c1 --command "spin left" --emulate --guided` |
 | rehearse the operator dialogue | `rhw run q1 <policy.json> --emulate --guided [--decline stand]` |
 | hardware rehearsal (no hardware) | `rhw sysid demo`, `rhw hw scan q1 --emulate`, `rhw hw imu q1 --emulate` |
 
@@ -117,8 +118,9 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
 - `robots/c1/` is a tracked crawler: two STS3215 in wheel mode drive printed sprockets; idler and road wheels are
   passive continuous joints that mimic the sprocket (`Joint.kind`, `Joint.mimic`; MJCF joint equalities, URDF
   `<mimic>`). The belt is modelled as that coupling plus driven proxy rollers on its sloped runs (`Link.proxy_mass`).
-  Skid steering is `rhw.control.skid`, checked by `sim.drive.*` (`meta.tracked`). Wheel mode is not in the driver,
-  emulator or plugin yet, so no runtime.
+  Skid steering is `rhw.control.skid`, checked by `sim.drive.*` (`meta.tracked`). Wheel mode is in the driver and the emulator
+  (`FeetechBus.set_wheel_mode`/`write_speeds`, mode register 33) but not in the ros2_control plugin. `rhw drive c1`
+  runs one skid command through `bringup.guided_drive` (no policy, so no gate; hardware needs passing `sim.drive.*`).
 - `robots/d1/` is a dragon: its `robot.py` builds Q1 with Q1's own code (`rhw.robots.robot_module("q1")`, same
   parameter keys) and adds a neck and a tail of S1 modules on printed mounts on the lid (`meta.dragon`). Q1's
   rules run as `d1.legs.*`. It trots like Q1 with the neck and tail held, up to `meta.walk_max_vx` (the viewer's

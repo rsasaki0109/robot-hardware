@@ -131,14 +131,20 @@ def excitation(
 
 
 # --------------------------------------------------------------------------------------- simulate
+def is_velocity_actuator(m: mujoco.MjModel, i: int) -> bool:
+    """A wheel-mode servo (MJCF <velocity>: bias -kv on the joint speed, none on its position)."""
+    return bool(m.actuator_biasprm[i, 1] == 0.0 and m.actuator_biasprm[i, 2] < 0.0)
+
+
 def apply_params(m: mujoco.MjModel, p: ServoParams, joint: str | None = None) -> None:
     for i in range(m.nu):
         jid = m.actuator_trnid[i, 0]
         if joint is not None and m.joint(jid).name != joint:
             continue
         dof = m.jnt_dofadr[jid]
-        m.actuator_gainprm[i, 0] = p.kp
-        m.actuator_biasprm[i, 1] = -p.kp
+        if not is_velocity_actuator(m, i):  # a wheel's velocity loop has no position gain to identify
+            m.actuator_gainprm[i, 0] = p.kp
+            m.actuator_biasprm[i, 1] = -p.kp
         m.dof_damping[dof] = p.damping
         m.dof_armature[dof] = p.armature
         m.dof_frictionloss[dof] = p.frictionloss

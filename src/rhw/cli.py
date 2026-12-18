@@ -377,6 +377,8 @@ def cmd_run(a) -> int:
             f"{a.robot} is a drone: rhw has no runtime for it and never arms it. A person flies it with its "
             "flight firmware (Betaflight) and a transmitter; see SAFETY.md"
         )
+    if target.meta.get("tracked"):
+        raise SystemExit(f"{a.robot} is tracked: it has no policy. Drive it with `rhw drive {a.robot} ...`")
     if "calib" not in target.poses:
         raise SystemExit(
             f"{a.robot} has no calibration pose and jig yet: the runtime starts by seating the robot on one"
@@ -461,6 +463,79 @@ def cmd_run(a) -> int:
         )
         return 0 if out["gate"]["pass"] else 1
     return 0 if out["policy"]["completed"] == len(seeds) else 1
+
+
+def cmd_drive(a) -> int:
+    """Skid-steering commands on a tracked robot through the driver stack (wheel mode): guided bring-up on
+    hardware, or the emulator."""
+    from .bringup import EmulatedOperator
+    from .robots import load_robot
+    from .runtime import rehearse_drive
+
+    robot = load_robot(a.robot)
+    if not robot.meta.get("tracked"):
+        raise SystemExit(f"{a.robot} is not a tracked robot: `rhw drive` runs wheel-mode skid steering only")
+    build_dir = Path(a.out) / robot.name
+    if not a.emulate:
+        if not a.ack:
+            raise SystemExit(f"this moves real hardware. Read SAFETY.md, then add {HW_ACK}")
+        return _drive_hardware(a, robot, build_dir)
+    if not (build_dir / "scene.xml").exists():
+        raise SystemExit(f"run `rhw build {a.robot}` first (emulator needs {build_dir}/scene.xml)")
+    op = None
+    if a.guided:
+        import functools
+
+        class Printing(EmulatedOperator):
+            def say(self, msg):
+                print(msg)
+
+            def confirm(self, step, msg):
+                ok = super().confirm(step, msg)
+                print(f"\n[{step}] {msg}\n  (emulated operator: {'yes' if ok else 'no'})")
+                return ok
+
+        op = functools.partial(Printing, decline=a.decline)
+    runs = [
+        rehearse_drive(robot, build_dir, a.command, s, a.duration, a.torque_limit, op)
+        for s in range(a.seed, a.seed + a.seeds)
+    ]
+    print(json.dumps(runs if len(runs) > 1 else runs[0], indent=1))
+    print("emulator only; not evidence about hardware")
+    return 0 if all(r["stopped"] == "completed" for r in runs) else 1
+
+
+def _drive_hardware(a, robot, build_dir) -> int:
+    """Guided drive on the real robot. A person confirms every physical step; see rhw.bringup.guided_drive."""
+    from .bringup import ConsoleOperator, drive_checks, guided_drive
+    from .drivers import bno08x as bno
+    from .hw import open_session
+    from .runtime import write_log
+
+    rp = build_dir / "report.json"
+    report = json.loads(rp.read_text()) if rp.exists() else None
+    failed = [k for k, v in drive_checks(robot, report).items() if not v]
+    if failed:
+        raise SystemExit(f"refusing: {failed}. Build and check this design first: rhw check {a.robot}")
+    hw = robot.meta["hardware"]
+    cfg = bno.ImuConfig.from_hardware_yaml(hw)
+    if not cfg.int_gpio:
+        raise SystemExit(
+            "refusing: hardware.yaml imu.int_gpio is not set (BNO085 H_INTN line), see bringup.md"
+        )
+    sess = open_session(robot, build_dir, emulate=False, port=a.port)
+    imu = bno.open_real(cfg, sess.clock)
+    tl = a.torque_limit if a.torque_limit is not None else hw["safety"]["torque_limit"]
+    res = guided_drive(robot, sess.bus, imu, sess.clock, ConsoleOperator(), a.command, a.duration, tl)
+    import datetime
+
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    log = build_dir / "runs" / f"drive_hardware_{stamp}.csv"
+    meta = {"source": "hardware", "stopped": res.stopped, "stage": res.stage, "checks": res.checks}
+    write_log(log, res.walk.rows if res.walk else [], {**meta, "command": a.command})
+    print(json.dumps(meta, indent=1))
+    print(f"-> {log} (not written to the catalog or hardware.yaml)")
+    return 0 if res.ok else 1
 
 
 def _run_hardware(a) -> int:
@@ -749,6 +824,23 @@ def main(argv=None) -> int:
     r.add_argument("--decline", help="with --guided: the emulated operator says no at this step")
     r.add_argument(HW_ACK, dest="ack", action="store_true")
     r.set_defaults(fn=cmd_run)
+    from .control.skid import COMMANDS
+
+    dv = sub.add_parser(
+        "drive", help="tracked robots: a skid-steering command through the driver stack (wheel mode)"
+    )
+    dv.add_argument("robot")
+    dv.add_argument("--command", choices=[c[0] for c in COMMANDS], default="forward")
+    dv.add_argument("--duration", type=float, default=5.0, help="s (at most 10)")
+    dv.add_argument("--emulate", action="store_true", help="use the MuJoCo-backed bus emulator")
+    dv.add_argument("--port")
+    dv.add_argument("--seed", type=int, default=0, help="emulator hidden-truth seed (first)")
+    dv.add_argument("--seeds", type=int, default=1, help="number of emulated robots")
+    dv.add_argument("--torque-limit", type=float, help="fraction of stall torque (default: hardware.yaml)")
+    dv.add_argument("--guided", action="store_true", help="with --emulate: show the operator steps")
+    dv.add_argument("--decline", help="with --guided: the emulated operator says no at this step")
+    dv.add_argument(HW_ACK, dest="ack", action="store_true")
+    dv.set_defaults(fn=cmd_drive)
     rl = sub.add_parser(
         "rl", help="locomotion RL in simulation (residual on the open-loop trot)"
     ).add_subparsers(dest="rlcmd", required=True)

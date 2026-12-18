@@ -25,7 +25,7 @@ from ..rl.obs import (
     IMU_LATENCY_S,
     IMU_MOUNT_ERROR_DEG,
 )
-from ..sysid import ServoParams, apply_params
+from ..sysid import ServoParams, apply_params, is_velocity_actuator
 from . import bno08x as bno
 from . import feetech as ft
 
@@ -85,6 +85,7 @@ class EmulatedPlant:
         keyframe: str | None = None,
         read_noise_ticks: int = 0,
         seed: int = 0,
+        wheel_kv_scale: float = 1.0,
     ):
         self.m = mujoco.MjModel.from_xml_path(str(scene_xml))
         apply_params(self.m, true_params)
@@ -108,16 +109,32 @@ class EmulatedPlant:
         self.goal_hist: dict[int, deque] = {sid: deque() for sid in self.act}
         self.hooks: list = []  # called after every physics step (emulated sensors sample here)
         self.battery: EmulatedBattery | None = None
-        for sid in self.act:
-            self.d.ctrl[self.act[sid]] = self.d.qpos[self.qadr[sid]]
+        # wheel-mode servos (velocity actuators in the model). Hidden truth: their speed-loop gain kv (the model's
+        # value x wheel_kv_scale). Every servo starts in mode 0 (position), the factory default (register map)
+        self.wheel = {sid for sid, a in self.act.items() if is_velocity_actuator(self.m, a)}
+        self.kv = {
+            sid: -float(self.m.actuator_biasprm[self.act[sid], 2]) * wheel_kv_scale for sid in self.wheel
+        }
+        self.mode = dict.fromkeys(self.act, ft.MODE_POSITION)
+        self.pos_goal: dict[int, float] = {}
+        self._rest_ctrl()
         self._apply_torque_state()
+
+    # position mode on a wheel joint (the model only has its velocity loop): ASSUMPTION, a proportional speed
+    # command towards the goal, saturated at the no-load speed. Exists so a mode mistake shows up, not to be exact
+    WHEEL_POSITION_GAIN = 8.0  # (rad/s) / rad
+
+    def _rest_ctrl(self) -> None:
+        for sid, a in self.act.items():
+            self.d.ctrl[a] = 0.0 if sid in self.wheel else self.d.qpos[self.qadr[sid]]
 
     def reset(self, keyframe: str) -> None:
         """Put the emulated robot somewhere else (e.g. from the jig onto the floor). Hidden truth is kept."""
         mujoco.mj_resetDataKeyframe(self.m, self.d, self.m.key(keyframe).id)
         mujoco.mj_forward(self.m, self.d)
-        for sid, a in self.act.items():
-            self.d.ctrl[a] = self.d.qpos[self.qadr[sid]]
+        self._rest_ctrl()
+        self.pos_goal.clear()
+        for sid in self.act:
             self.goal_hist[sid].clear()
 
     @property
@@ -126,13 +143,32 @@ class EmulatedPlant:
 
     def _apply_torque_state(self):
         for sid, a in self.act.items():
+            if sid in self.wheel:  # torque off: the motor is free (the joint's damping and friction remain)
+                k = self.kv[sid] if self.torque_on[sid] else 0.0
+                self.m.actuator_gainprm[a, 0] = k
+                self.m.actuator_biasprm[a, 2] = -k
+                continue
             k = self.kp if self.torque_on[sid] else 0.0
             self.m.actuator_gainprm[a, 0] = k
             self.m.actuator_biasprm[a, 1] = -k
 
     def set_goal(self, sid: int, ticks: int):
         q = self.maps[sid].from_ticks(ticks)
-        self.goal_hist[sid].append((self.time, q))
+        self.goal_hist[sid].append((self.time, ("pos", q)))
+
+    def set_speed(self, sid: int, raw: int):
+        """Goal speed register (sign-magnitude steps/s). Only wheel mode runs at it (in position mode it is the
+        move speed, which this emulator does not model)."""
+        self.goal_hist[sid].append((self.time, ("speed", self.maps[sid].from_steps(ft.from_sm16(raw)))))
+
+    def set_mode(self, sid: int, mode: int):
+        if mode == ft.MODE_WHEEL and sid not in self.wheel:
+            # a leg servo in wheel mode turns without end: the driver must never do this
+            raise RuntimeError(f"emulator: servo {sid} drives a position joint, wheel mode would break it")
+        self.mode[sid] = int(mode)
+        self.pos_goal.pop(sid, None)
+        if sid in self.wheel:
+            self.d.ctrl[self.act[sid]] = 0.0
 
     def set_torque_limit(self, sid: int, value: int):
         lim = self.stall[sid] * max(0, min(value, 1000)) / 1000.0
@@ -145,10 +181,18 @@ class EmulatedPlant:
 
     def present_ticks(self, sid: int) -> int:
         q = float(self.d.qpos[self.qadr[sid]])
+        if sid in self.wheel:  # a turning wheel's encoder wraps around
+            j = self.maps[sid]
+            t = round(ft.CENTER_TICK + j.sign * (q - j.offset) * ft.TICKS_PER_REV / (2 * np.pi))
+            return int(t % ft.TICKS_PER_REV)
         t = self.maps[sid].to_ticks(q)
         if self.noise:
             t += int(self.rng.integers(-self.noise, self.noise + 1))
         return int(np.clip(t, 0, ft.TICKS_PER_REV - 1))
+
+    def present_speed_raw(self, sid: int) -> int:
+        w = float(self.d.qvel[self.m.jnt_dofadr[self.m.actuator_trnid[self.act[sid], 0]]])
+        return int.from_bytes(ft.sm16(self.maps[sid].to_steps(w)), "little")
 
     def present_voltage_units(self, sid: int) -> int:
         v = self.battery.terminal_voltage() if self.battery is not None else 12.0
@@ -158,7 +202,20 @@ class EmulatedPlant:
         while self.d.time < t - 1e-12:
             for sid, hist in self.goal_hist.items():
                 while hist and hist[0][0] <= self.d.time - self.delay + 1e-9:  # float: 0.04 > 0.06 - 0.02
-                    self.d.ctrl[self.act[sid]] = hist.popleft()[1]
+                    kind, v = hist.popleft()[1]
+                    if sid not in self.wheel:
+                        if kind == "pos":
+                            self.d.ctrl[self.act[sid]] = v
+                    elif self.mode[sid] == ft.MODE_WHEEL:
+                        if kind == "speed":
+                            self.d.ctrl[self.act[sid]] = v
+                    elif kind == "pos":
+                        self.pos_goal[sid] = v
+            for sid, goal in self.pos_goal.items():
+                a = self.act[sid]
+                lo, hi = self.m.actuator_ctrlrange[a]
+                q = float(self.d.qpos[self.qadr[sid]])
+                self.d.ctrl[a] = np.clip(self.WHEEL_POSITION_GAIN * (goal - q), lo, hi)
             mujoco.mj_step(self.m, self.d)
             if self.battery is not None:
                 self.battery.step(self.d.actuator_force, self.m.opt.timestep)
@@ -332,6 +389,10 @@ class EmulatedPort:
             self.plant.set_torque_enable(sid, bool(payload[0]))
         elif addr == ft.ADDR_TORQUE_LIMIT:
             self.plant.set_torque_limit(sid, payload[0] | (payload[1] << 8))
+        elif addr == ft.ADDR_GOAL_SPEED:
+            self.plant.set_speed(sid, payload[0] | (payload[1] << 8))
+        elif addr == ft.ADDR_MODE:
+            self.plant.set_mode(sid, payload[0])
 
     def _handle(self, sid: int, instr: int, params: bytes):
         if instr == ft.PING and sid in self.plant.act:
@@ -340,6 +401,10 @@ class EmulatedPort:
             addr, n = params[0], params[1]
             if addr == ft.ADDR_PRESENT_POSITION and n == 2:
                 self._reply(sid, ft.u16(self.plant.present_ticks(sid)))
+            elif addr == ft.ADDR_PRESENT_SPEED and n == 2:
+                self._reply(sid, ft.u16(self.plant.present_speed_raw(sid)))
+            elif addr == ft.ADDR_MODE and n == 1:
+                self._reply(sid, bytes([self.plant.mode[sid]]))
             elif addr == ft.ADDR_PRESENT_VOLTAGE and n == 1:
                 self._reply(sid, bytes([self.plant.present_voltage_units(sid)]))
         elif instr == ft.WRITE and sid in self.plant.act:

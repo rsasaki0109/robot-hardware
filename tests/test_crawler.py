@@ -154,5 +154,5 @@ def test_browser_sim_matches_drive_test(c1, c1_build, tmp_path):
 def test_runtime_refuses_the_crawler():
     from rhw.cli import main
 
-    with pytest.raises(SystemExit, match="calibration"):
+    with pytest.raises(SystemExit, match="rhw drive"):
         main(["run", "c1", "missing.json", "--emulate"])
