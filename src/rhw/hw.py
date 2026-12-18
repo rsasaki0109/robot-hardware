@@ -264,6 +264,7 @@ def serve_bus(plant, link: Path, duration: float = 0.0, status_every: float = 0.
     if link.is_symlink() or link.exists():
         link.unlink()
     link.symlink_to(os.ttyname(slave))
+    x0 = float(plant.base_position()[0])
     t0, sim0 = time.monotonic(), plant.time
     buf = bytearray()
     packets = goal_writes = 0
@@ -313,6 +314,9 @@ def serve_bus(plant, link: Path, duration: float = 0.0, status_every: float = 0.
         "duration_s": round(time.monotonic() - t0, 2),
         "packets": packets,
         "goal_writes": goal_writes,
+        "forward_m": float(plant.base_position()[0]) - x0,
+        "goal_steps_at_disable": plant.speed_at_disable,
+        "goal_steps": plant.speed_goal,
         "torque_ever_on": torque_ever,
         "base_z_m": [round(z, 4) for z in zs],
         "base_z_with_torque_m": [round(z, 4) for z in zs_torque],

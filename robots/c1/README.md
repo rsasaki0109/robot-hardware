@@ -68,10 +68,14 @@ touch the lock register (55), and it sets the mode on every run, so it does not 
 a real servo keeps after a power cycle is not checked.
 Never run the hardware path from an agent.
 
+## ROS 2
+
+The generated `control.launch.py` defaults to `hardware:=mock` and offers `hardware:=feetech` (read-only by
+default). The [ros2_control plugin](../../integrations/ros2_control/README.md) takes wheel speeds in rad/s
+for `drive_L` and `drive_R` through `wheel_velocity_controller`. The plugin bypasses the guided drive
+sequence. Tested only on the bus emulator. Hardware remains UNVERIFIED.
+
 ## Not done
 
-- Wheel (velocity) mode is in the servo driver and the bus emulator (`rhw drive c1`, below), but not in the
-  ros2_control plugin, which commands positions only. So the generated `control.launch.py` offers only
-  `hardware:=mock`.
 - Belt tensioning, a belt shape that grips the sprocket (teeth), and the axle retention are not designed.
 - No RL policy or emulator gate.

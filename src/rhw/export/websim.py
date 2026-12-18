@@ -210,6 +210,7 @@ def _tracked_websim(robot, out: Path) -> dict:
         amp_ramp_s=0.0,
         command_label="drive",
         verb="Drive",
+        note="Same scene.xml and controller as <code>rhw.control.skid</code>, nominal model.",
         fall_tilt_deg=float(robot.meta.get("fall_tilt_deg", 60.0)),
         fall_height_m=-1.0,
     )

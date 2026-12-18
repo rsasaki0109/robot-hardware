@@ -61,6 +61,8 @@ def c1_build(tmp_path_factory):
 def test_exports_wheels_and_mimics(c1, c1_build):
     import xml.etree.ElementTree as ET
 
+    from rhw.hw import wheel_limits
+
     out, _ = c1_build
     urdf = ET.parse(out / "c1.urdf").getroot()
     joints = {j.get("name"): j for j in urdf.iter("joint")}
@@ -69,7 +71,9 @@ def test_exports_wheels_and_mimics(c1, c1_build):
     pkg = ET.parse(out / "ros2" / "c1_description" / "urdf" / "c1.urdf").getroot()
     ros2 = {j.get("name"): j for j in pkg.find("ros2_control").iter("joint")}
     assert set(ros2) == {"drive_L", "drive_R"}
-    assert ros2["drive_L"].find("command_interface").get("name") == "velocity"
+    for wheel in ros2.values():
+        assert [ci.get("name") for ci in wheel.findall("command_interface")] == ["velocity"]
+        assert {si.get("name") for si in wheel.findall("state_interface")} == {"position", "velocity"}
     mjcf = ET.parse(out / "c1.xml").getroot()
     assert {v.get("joint") for v in mjcf.find("actuator").iter("velocity")} == {"drive_L", "drive_R"}
     eq = {e.get("joint1"): e.get("joint2") for e in mjcf.find("equality").iter("joint")}
@@ -80,7 +84,11 @@ def test_exports_wheels_and_mimics(c1, c1_build):
     assert {v.get("class") for v in vel} == {"feetech_sts3215_12v_wheel"}
     assert all(p.get("class") == "feetech_sts3215_12v" for p in mjcf.find("actuator").findall("position"))
     launch = (out / "ros2" / "c1_description" / "launch" / "control.launch.py").read_text()
-    assert 'CHOICES = ["mock"]' in launch and "hardware:=mock only" in launch
+    assert 'CHOICES = ["mock", "feetech"]' in launch
+    step = c1.meta["hardware"]["safety"]["max_goal_step"]
+    assert f'"max_speed_step": {step}' in launch
+    for name, limit in wheel_limits(c1).items():
+        assert f'"wheel_limit.{name}": {limit}' in launch
     ctl = (out / "ros2" / "c1_description" / "config" / "controllers.yaml").read_text()
     assert "wheel_velocity_controller" in ctl and "velocity" in ctl
 
@@ -102,6 +110,7 @@ def test_report_drives_and_passes(c1_build):
 def test_websim_tables_are_the_skid_commands(c1, c1_build):
     out, _ = c1_build
     cfg = json.loads((out / "websim.json").read_text())
+    assert "rhw.control.skid" in cfg["note"]
     assert cfg["joints"] == ["drive_L", "drive_R"] and cfg["vx_labels"] == [c[0] for c in COMMANDS]
     assert cfg["policies"] == [] and cfg["q_nominal"] == [0.0, 0.0]
     for i, (name, _, _) in enumerate(COMMANDS):

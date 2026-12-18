@@ -20,6 +20,9 @@ using Bytes = std::vector<uint8_t>;
 
 constexpr uint8_t PING = 0x01, READ = 0x02, WRITE = 0x03, SYNC_WRITE = 0x83;
 constexpr uint8_t BROADCAST_ID = 0xFE;
+constexpr uint8_t ADDR_MODE = 33, MODE_WHEEL = 1;
+constexpr uint8_t ADDR_GOAL_SPEED = 46, ADDR_PRESENT_SPEED = 58;
+constexpr int SPEED_MAX_STEPS = 3400;
 constexpr uint8_t ADDR_TORQUE_ENABLE = 40;
 constexpr uint8_t ADDR_GOAL_POSITION = 42;
 constexpr uint8_t ADDR_TORQUE_LIMIT = 48;
@@ -57,6 +60,19 @@ inline Bytes u16(int v)
     throw std::invalid_argument("u16 out of range");
   }
   return {static_cast<uint8_t>(v & 0xFF), static_cast<uint8_t>((v >> 8) & 0xFF)};
+}
+
+inline Bytes sm16(int v)
+{
+  if (v < -0x7FFF || v > 0x7FFF) {
+    throw std::invalid_argument("sm16 out of range");
+  }
+  return u16(v < 0 ? (-v | 0x8000) : v);
+}
+
+inline int from_sm16(uint16_t raw)
+{
+  return raw & 0x8000 ? -(raw & 0x7FFF) : raw;
 }
 
 // values: id -> payload (each data_len bytes), written in ascending id order like the Python driver
@@ -108,6 +124,17 @@ struct JointMap
   int id = 0;
   int sign = 1;
   double offset = 0.0;  // model angle (rad) at CENTER_TICK
+
+  int to_steps(double w) const
+  {
+    const double steps = std::nearbyint(sign * w * TICKS_PER_REV / (2 * M_PI));
+    return static_cast<int>(std::clamp<double>(steps, -SPEED_MAX_STEPS, SPEED_MAX_STEPS));
+  }
+
+  double from_steps(int steps) const
+  {
+    return sign * steps * 2 * M_PI / TICKS_PER_REV;
+  }
 
   int to_ticks(double q) const
   {

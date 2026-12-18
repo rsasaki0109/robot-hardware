@@ -63,15 +63,17 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - name: rhw in a venv (ROS keeps the system Python)
         run: uv venv --python /usr/bin/python3 /opt/rhw && uv pip install --python /opt/rhw/bin/python -e ".[dev]"
-      - name: Generate q1_description
-        run: /opt/rhw/bin/rhw build q1
+      - name: Generate Q1 and C1 descriptions
+        run: |
+          /opt/rhw/bin/rhw build q1
+          /opt/rhw/bin/rhw build c1
       - name: colcon build (plugin + description)
         run: |
           mkdir -p "$RUNNER_TEMP/ws/src"
-          ln -s "$PWD/integrations/ros2_control/rhw_feetech_hardware" "$PWD/build/q1/ros2/q1_description" "$RUNNER_TEMP/ws/src/"
+          ln -s "$PWD/integrations/ros2_control/rhw_feetech_hardware" "$PWD/build/q1/ros2/q1_description" "$PWD/build/c1/ros2/c1_description" "$RUNNER_TEMP/ws/src/"
           source /opt/ros/jazzy/setup.bash
           cd "$RUNNER_TEMP/ws" && colcon build --event-handlers console_direct+
-      - name: Plugin on the emulator (stand up, read-only, refusals)
+      - name: Plugin on the emulator (stand up, drive, read-only, refusals)
         run: |
           source /opt/ros/jazzy/setup.bash && source "$RUNNER_TEMP/ws/install/setup.bash"
           # ROS puts its pytest plugins (launch_testing) on PYTHONPATH; the rhw venv does not need them

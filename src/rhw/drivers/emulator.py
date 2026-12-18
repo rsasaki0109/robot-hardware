@@ -116,6 +116,8 @@ class EmulatedPlant:
             sid: -float(self.m.actuator_biasprm[self.act[sid], 2]) * wheel_kv_scale for sid in self.wheel
         }
         self.mode = dict.fromkeys(self.act, ft.MODE_POSITION)
+        self.speed_goal: dict[int, int] = {}  # signed steps/s, before the simulated delay
+        self.speed_at_disable: dict[int, int | None] = {}
         self.pos_goal: dict[int, float] = {}
         self._rest_ctrl()
         self._apply_torque_state()
@@ -159,7 +161,9 @@ class EmulatedPlant:
     def set_speed(self, sid: int, raw: int):
         """Goal speed register (sign-magnitude steps/s). Only wheel mode runs at it (in position mode it is the
         move speed, which this emulator does not model)."""
-        self.goal_hist[sid].append((self.time, ("speed", self.maps[sid].from_steps(ft.from_sm16(raw)))))
+        self.speed_goal[sid] = ft.from_sm16(raw)
+        speed = self.maps[sid].from_steps(self.speed_goal[sid])
+        self.goal_hist[sid].append((self.time, ("speed", speed)))
 
     def set_mode(self, sid: int, mode: int):
         if mode == ft.MODE_WHEEL and sid not in self.wheel:
@@ -176,6 +180,8 @@ class EmulatedPlant:
         self.m.actuator_forcerange[a] = [-lim, lim]
 
     def set_torque_enable(self, sid: int, on: bool):
+        if sid in self.wheel and self.torque_on[sid] and not on:
+            self.speed_at_disable[sid] = self.speed_goal.get(sid)
         self.torque_on[sid] = bool(on)
         self._apply_torque_state()
 

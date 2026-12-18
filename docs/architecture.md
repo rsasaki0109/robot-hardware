@@ -582,7 +582,7 @@ flowchart LR
 ## 24. ros2_control のハードウェアプラグイン（エミュレータのみ。未検証）
 
 - `integrations/ros2_control/rhw_feetech_hardware`: `hardware_interface::SystemInterface` の C++ プラグイン
-  （ROS 2 Jazzy、ros2_control 4.x）。関節ごとに位置の指令と、位置・速度の状態を持つ。
+  （ROS 2 Jazzy、ros2_control 4.x）。関節ごとに位置の指令（車輪は速度の指令）と、位置・速度の状態を持つ。
   - プロトコルは ROS に依存しないヘッダ `protocol.hpp` にまとめた。`drivers/feetech.py` の移植で、パケット、
     tick の変換（Python の `round()` と同じ偶数丸め）、クランプが一致することをテストで比べる（g++ だけで動く）。
   - サーボの対応（id、sign、offset）は hardware.yaml から URDF の関節のパラメータになる。校正
@@ -590,19 +590,18 @@ flowchart LR
 - 安全のための振る舞い:
   - 既定は読み取り専用。トルクも指令も送らない。`enable_torque` を指定して `i_understand_this_moves_hardware` が
     ないと、初期化で拒否する。
-  - 起動時: 全サーボの ping、角度が可動範囲 ±0.1 rad に入っていること（offset の誤り）、電圧のばらつき 0.5 V
-    以内、電池が開始の最小値以上かつサーボの定格以下。どれかを外れると activate しない。トルクは今の姿勢を保持して
-    入れるので、急に動かない。
+  - 起動時: 全サーボの ping、位置制御の関節の角度が可動範囲 ±0.1 rad に入っていること（offset の誤り）、電圧のばらつき 0.5 V
+    以内、電池が開始の最小値以上かつサーボの定格以下。どれかを外れると activate しない。位置制御では現在の姿勢を保持し、車輪は速度 0 で開始する（§32）。
   - 制御中: 関節リミットのクランプ、指令の変化率の制限（hardware.yaml の `max_goal_step` を 50 Hz で換算した
     7.5 rad/s）、トルク制限。サーボの電圧を順番に読み、歩行中の最小値を 3 回続けて下回ると、トルクを切って
     エラーにする。通信の失敗もエラーにする。deactivate、shutdown、error ではトルクを切る。
   - `rhw run` の対話式の手順とポリシーのゲートは通らない。ポリシーではなく、人が ros2_control の
     コントローラを動かすための経路である。
 - 生成する description パッケージ: `config/controllers.yaml`（joint_state_broadcaster と
-  joint_trajectory_controller、50 Hz）と `launch/control.launch.py`（`hardware:=mock|feetech`、`port:=`）。
+  joint_trajectory_controller または車輪用の forward_command_controller、50 Hz）と `launch/control.launch.py`（`hardware:=mock|feetech`、`port:=`）。
 - 試験: `rhw hw emulate-bus q1 --emulate --link /tmp/rhw_bus` は、バイト単位のバスのエミュレータ（MuJoCo、隠れた
   サーボのパラメータ）を実時間で疑似端末に出す。プラグインはそれを普通のシリアルポートとして開く。
-  `integrations/ros2_control/test/emulator_stand.py` を 4 通りで動かす（CI の `ros2` ジョブ、ros:jazzy のコンテナ）:
+  `integrations/ros2_control/test/emulator_stand.py` で Q1 の 4 通りと C1 の前進・読み取り専用を試験する（CI の `ros2` ジョブ、ros:jazzy のコンテナ）:
 
   | 場合 | 結果（エミュレータの真値） |
   |---|---|
@@ -647,7 +646,7 @@ flowchart LR
 - データモデル: `Joint.kind`（`revolute` / `continuous`）と `Joint.mimic`（従う関節と比）。アクチュエータのある連続関節が車輪（`Joint.wheel`）。
   MJCF では車輪に速度アクチュエータ（ctrlrange はカタログの無負荷速度）、受動の車輪は関節の等式拘束で駆動輪に従う。URDF は
   `continuous` と `<mimic>` を出し、ros2_control には駆動輪だけを velocity の指令インターフェースで載せる（コントローラは
-  `forward_command_controller`）。Feetech のプラグインは位置指令だけなので、車輪のあるロボットでは `hardware:=feetech` を出さない。
+  `forward_command_controller`）。C1 でも `hardware:=mock|feetech` を選べる（§32）。
 - 履帯のモデル: MuJoCo で帯そのものは解かない。車輪の連動（同じ帯の速さになる比）と、帯の斜めの部分に置いた小さなローラー
   （駆動輪に従う。質量は `Link.proxy_mass`）で、帯が段差の角を押す効果を近似する。下側と上側の平らな帯はモデル化していないので、
   転輪の間に段差の角が入ると止まる（25 mm 以上は越えられない）。同じ側の車輪どうしの接触は `meta.contact_exclude` で切る。
@@ -801,5 +800,10 @@ flowchart LR
   床に置く（水平で静止）→ スキッドステアの指令を 1 つ、最長 10 s（傾き 30° で停止）→ 速度 0、トルクオフ。どの例外でも速度 0 と
   トルクオフ。学習した方策は無いのでゲートは無く、実機では `report.json` の `sim.drive.*` がすべて pass であることを求める。
 - エミュレータ（seed 0、5 s、トルク制限 0.6）: 前進は指令 0.10 m/s に対して 0.08 m/s、超信地旋回は 1.58 rad/s に対して
-  1.07 rad/s（履帯が滑る）。ros2_control のプラグインは位置指令のままで、車輪モードは未実装。
+  1.07 rad/s（履帯が滑る）。
+- ros2_control の Feetech プラグインでは、生成時に `wheel_limits` から車輪名と無負荷速度を渡す。
+  トルクを許可した場合のみ、駆動輪に速度 0 を書き、モード 1 を設定して読み戻す。確認できなければ起動しない。
+  現在速度はレジスタ 58 から読み、指令は無負荷速度、`max_goal_step`、±3400 steps/s で制限する。
+  停止・異常・低電圧時は変化率の制限を外し、全車輪に速度 0 を送ってからトルクを切る。
+  エミュレータで左右同速の前進と deactivate 時の停止を確認する。実機は未検証。
 

@@ -119,7 +119,8 @@ build/<name>/  cad/*.step  print/*.stl  meshes/*.stl  <name>.urdf  <name>.xml  s
   passive continuous joints that mimic the sprocket (`Joint.kind`, `Joint.mimic`; MJCF joint equalities, URDF
   `<mimic>`). The belt is modelled as that coupling plus driven proxy rollers on its sloped runs (`Link.proxy_mass`).
   Skid steering is `rhw.control.skid`, checked by `sim.drive.*` (`meta.tracked`). Wheel mode is in the driver and the emulator
-  (`FeetechBus.set_wheel_mode`/`write_speeds`, mode register 33) but not in the ros2_control plugin. `rhw drive c1`
+  (`FeetechBus.set_wheel_mode`/`write_speeds`, mode register 33) and in the ros2_control plugin (velocity commands,
+  mode readback before torque, tested only on the emulator). `rhw drive c1`
   runs one skid command through `bringup.guided_drive` (no policy, so no gate; hardware needs passing `sim.drive.*`).
 - `robots/d1/` is a dragon: its `robot.py` builds Q1 with Q1's own code (`rhw.robots.robot_module("q1")`, same
   parameter keys) and adds a neck and a tail of S1 modules on printed mounts on the lid (`meta.dragon`). Q1's
